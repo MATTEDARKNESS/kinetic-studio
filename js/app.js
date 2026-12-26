@@ -1,84 +1,94 @@
 /**
- * Kinetic Studio Application Controller
+ * Kinetic Character-in-Video Studio Controller (Single Character)
+ * ----------------------------------------------------------------
+ * 1. Base / Motion Video (Upload video / Webcam / Idle demo)
+ * 2. Character Reference (1 character, auto/AI cutout, size & edge)
+ * 3. Custom Background (Base Video / Scenes / Prompt / Upload photo or video)
+ * 4. Generate Video (Instant Free WebM OR Full AI MimicMotion on Colab T4)
  */
 (function () {
   'use strict';
 
-  const STAGE_W = 1280;
-  const STAGE_H = 720;
-
-  // Core instances
-  const scenes = new window.SceneSource(STAGE_W, STAGE_H);
-  const tracker = new window.MotionTracker({ width: 192, height: 108 });
-  const poseTracker = new window.PoseTracker();
-  const synth = new window.VideoSynthesizer(STAGE_W, STAGE_H);
-
-  // DOM helpers
+  const W = 1280;
+  const H = 720;
   const $ = (id) => document.getElementById(id);
 
   const stageCanvas = $('stage-canvas');
   const stageCtx = stageCanvas.getContext('2d');
-  const timelineCanvas = $('timeline-canvas');
-  const timelineCtx = timelineCanvas.getContext('2d');
-  const chartCanvas = $('chart-canvas');
-  const chartCtx = chartCanvas.getContext('2d');
+  const pipCanvas = $('pip-canvas');
+  const pipCtx = pipCanvas.getContext('2d');
 
-  // State
+  const compositor = new window.CharacterCompositor(W, H);
+  const tracker = new window.MotionTracker({ width: 160, height: 90 });
+  const poseTracker = new window.PoseTracker();
+  const slot0 = compositor.slots[0];
+  compositor.slots[1].enabled = false;
+
+  const motionVideo = document.createElement('video');
+  motionVideo.muted = true;
+  motionVideo.loop = true;
+  motionVideo.playsInline = true;
+
   const state = {
-    view: 'studio',
     playing: true,
     tSec: 0,
-    lastFrameTs: performance.now(),
-    fpsSamples: [],
-    splitPos: 0.5,
-    overlays: {
-      vectors: true,
-      points: true,
-      roi: true,
-      heatmap: false,
-      pose: false,
-      compare: true,
-    },
+    lastTs: performance.now(),
+    motionMode: 'idle', // idle | video | webcam
+    motionStream: null,
+    motionVideoUrl: null,
+    motionVideoFile: null,
+    bgRawFile: null,
+    showPip: true,
+    showPose: false,
+    engine: 'local', // local | mimic
+    draggingChar: false,
+    dragOffsetX: 0,
+    dragOffsetY: 0,
     takes: [],
     activeModalTakeId: null,
-    draggingSplit: false,
-    draggingROI: false,
-    drawingPath: false,
-    roiStart: null,
-    dragBox: null,
     toastTimer: null,
-    uploadedVideoFile: null,
-    mimicRefFile: null,
-    mimicRefPreviewUrl: null,
   };
 
-  synth.setPrompt($('prompt-input').value);
+  // Preload demo character (pure green studio portrait cuts out cleanly with zero halo!)
+  const demoCharImg = new Image();
+  demoCharImg.src = 'assets/demo_character.jpg';
+  demoCharImg.onload = () => {
+    compositor.setCharacterImage(0, demoCharImg, null);
+    updateCutoutBadge();
+    refreshCharThumb();
+  };
+
   try {
     const savedUrl = localStorage.getItem('kinetic.mimicUrl');
     if (savedUrl) $('mimic-url-input').value = savedUrl;
   } catch {}
 
-  // -------------------- Toast helper --------------------
   function showToast(msg, ms = 2800) {
     const el = $('vp-toast');
     el.textContent = msg;
     el.hidden = false;
     if (state.toastTimer) clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => {
-      el.hidden = true;
-    }, ms);
+    state.toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+  }
+
+  function updateCutoutBadge() {
+    $('cutout-tag').textContent =
+      slot0.cutoutMethod === 'ai' ? 'AI MASK' :
+      slot0.cutoutMethod === 'none' ? 'RAW PHOTO' : 'AUTO CUTOUT';
+  }
+
+  function refreshCharThumb() {
+    if (slot0.cutCanvas.width > 0) {
+      $('char-thumb-img').src = slot0.cutCanvas.toDataURL('image/png');
+    }
   }
 
   // -------------------- View switching --------------------
   document.querySelectorAll('.view-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.dataset.view;
-      state.view = target;
       document.querySelectorAll('.view-tab').forEach((b) => b.classList.toggle('active', b === btn));
       document.querySelectorAll('.view-panel').forEach((p) => p.classList.toggle('active', p.id === `view-${target}`));
-      if (target === 'data') {
-        refreshMotionDataView();
-      }
     });
   });
 
@@ -87,424 +97,370 @@
     $('tab-studio').click();
   });
 
-  // -------------------- Source controls --------------------
-  function setActiveSourceBtn(id) {
-    document.querySelectorAll('[data-source], .file-label').forEach((b) => b.classList.remove('active'));
-    const el = $(id);
-    if (el) el.classList.add('active');
+  // -------------------- Step 1: Base / Motion Video --------------------
+  function stopMotionStream() {
+    if (state.motionStream) {
+      state.motionStream.getTracks().forEach((t) => t.stop());
+      state.motionStream = null;
+    }
+    motionVideo.pause();
   }
 
-  $('src-demo').addEventListener('click', () => {
-    scenes.setDemo($('demo-scene-select').value);
+  function setMotionTab(activeId) {
+    ['mot-idle', 'mot-video-label', 'mot-webcam'].forEach((id) => {
+      $(id).classList.toggle('active', id === activeId);
+    });
+  }
+
+  $('mot-idle').addEventListener('click', () => {
+    stopMotionStream();
+    state.motionMode = 'idle';
+    setMotionTab('mot-idle');
+    $('vp-motion-label').textContent = 'MOTION · GENTLE IDLE';
+    $('motion-file-note').textContent = 'Upload a video whose movement your character should copy.';
+    $('motion-pip').hidden = true;
     tracker.reset();
-    synth.setAIKeyframe(null);
-    setActiveSourceBtn('src-demo');
-    showToast(`Loaded demo scene: ${$('demo-scene-select').selectedOptions[0].textContent}`);
   });
 
-  $('demo-scene-select').addEventListener('change', (e) => {
-    scenes.setDemo(e.target.value);
-    tracker.reset();
-    synth.setAIKeyframe(null);
-    setActiveSourceBtn('src-demo');
-    showToast(`Switched to ${e.target.selectedOptions[0].textContent}`);
-  });
-
-  $('src-webcam').addEventListener('click', async () => {
-    try {
-      await scenes.startWebcam();
-      tracker.reset();
-      synth.setAIKeyframe(null);
-      setActiveSourceBtn('src-webcam');
-      showToast('Live webcam tracking active — processed 100% locally');
-    } catch (err) {
-      showToast(`Webcam unavailable: ${err.message || 'permission denied'}`, 3800);
-    }
-  });
-
-  $('input-video-file').addEventListener('change', (e) => {
+  $('input-motion-video').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
-    state.uploadedVideoFile = file;
-    scenes.loadVideoFile(file);
+    stopMotionStream();
+    if (state.motionVideoUrl) URL.revokeObjectURL(state.motionVideoUrl);
+    state.motionVideoFile = file;
+    state.motionVideoUrl = URL.createObjectURL(file);
+    motionVideo.srcObject = null;
+    motionVideo.src = state.motionVideoUrl;
+    motionVideo.play().catch(() => {});
+    state.motionMode = 'video';
+    setMotionTab('mot-video-label');
+    $('vp-motion-label').textContent = 'MOTION · BASE VIDEO';
+    $('motion-file-note').textContent = `Base video: ${file.name}`;
+    $('base-bg-note').textContent = `Using "${file.name}" as your background.`;
+    $('motion-pip').hidden = !state.showPip;
     tracker.reset();
-    synth.setAIKeyframe(null);
-    setActiveSourceBtn('src-video-label');
-    showToast(`Loaded video: ${file.name}`);
+    showToast(`Base video loaded: ${file.name}`);
     e.target.value = '';
   });
 
-  $('input-image-file').addEventListener('change', async (e) => {
+  $('mot-webcam').addEventListener('click', async () => {
+    stopMotionStream();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 360 }, facingMode: 'user' },
+        audio: false,
+      });
+      state.motionStream = stream;
+      motionVideo.srcObject = stream;
+      await motionVideo.play();
+      state.motionMode = 'webcam';
+      setMotionTab('mot-webcam');
+      $('vp-motion-label').textContent = 'MOTION · WEBCAM LIVE';
+      $('motion-file-note').textContent = 'Webcam capturing live motion.';
+      $('motion-pip').hidden = !state.showPip;
+      tracker.reset();
+      showToast('Webcam driving your character live!');
+    } catch (err) {
+      showToast(`Webcam unavailable: ${err.message || 'permission denied'}`, 3500);
+    }
+  });
+
+  $('slider-motion').addEventListener('input', (e) => {
+    compositor.motionStrength = Number(e.target.value) / 100;
+    $('val-motion').textContent = `${e.target.value}%`;
+  });
+
+  // -------------------- Step 2: Character Reference --------------------
+  $('input-char-file').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
-    try {
-      await scenes.loadImageFile(file);
-      tracker.reset();
-      synth.setAIKeyframe(null);
-      setActiveSourceBtn('src-image-label');
-      showToast(`Loaded image: ${file.name} (auto-motion parallax active)`);
-    } catch (err) {
-      showToast('Could not read that image file.');
-    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        compositor.setCharacterImage(0, img, file);
+        refreshCharThumb();
+        updateCutoutBadge();
+        showToast(`Loaded character: ${file.name}. Tap "Smart AI Cutout" for messy backgrounds.`);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
     e.target.value = '';
   });
 
-  async function ensurePoseTracker() {
-    if (poseTracker.ready) return true;
-    showToast('Loading MediaPipe AI Pose model (runs locally)…', 4000);
-    const ok = await poseTracker.init();
-    if (ok) {
-      showToast('AI Pose skeleton tracking active (33 landmarks)');
+  $('chk-remove-bg').addEventListener('change', (e) => {
+    slot0.removeBg = e.target.checked;
+    compositor.rebuildCutout(0);
+    refreshCharThumb();
+    updateCutoutBadge();
+  });
+
+  $('btn-ai-cutout').addEventListener('click', async () => {
+    const btn = $('btn-ai-cutout');
+    btn.disabled = true;
+    btn.textContent = 'Cutting out…';
+    showToast('Running MediaPipe AI person segmentation locally…', 4000);
+    const res = await compositor.runAICutout(0);
+    btn.disabled = false;
+    btn.textContent = 'Smart AI Cutout';
+    if (res.ok) {
+      $('chk-remove-bg').checked = true;
+      refreshCharThumb();
+      updateCutoutBadge();
+      showToast('AI cutout complete — background removed!');
     } else {
-      showToast(`Pose model unavailable: ${poseTracker.error || 'offline'}`, 4000);
+      showToast(`AI cutout unavailable (${res.reason.slice(0, 48)}) — using edge cutout`);
     }
-    return ok;
-  }
-
-  // -------------------- Overlay toggles --------------------
-  document.querySelectorAll('[data-overlay]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const key = btn.dataset.overlay;
-      state.overlays[key] = !state.overlays[key];
-      btn.classList.toggle('active', state.overlays[key]);
-      if (key === 'pose' && state.overlays.pose) {
-        ensurePoseTracker();
-      }
-      updateSplitUI();
-    });
   });
 
-  function updateSplitUI() {
-    const showSplit = state.overlays.compare;
-    $('split-handle').style.display = showSplit ? 'block' : 'none';
-    $('label-raw').style.display = showSplit ? 'block' : 'none';
-    $('label-gen').style.left = showSplit ? '' : 'auto';
-    $('split-handle').style.left = `${(state.splitPos * 100).toFixed(2)}%`;
-    $('split-handle').setAttribute('aria-valuenow', Math.round(state.splitPos * 100));
-  }
+  $('slider-char-scale').addEventListener('input', (e) => {
+    slot0.scale = Number(e.target.value) / 100;
+    $('val-char-scale').textContent = `${e.target.value}%`;
+  });
 
-  // -------------------- Tracker mode & sliders --------------------
-  const MODE_BADGE = {
-    flow: 'OPTICAL FLOW',
-    pose: 'AI POSE (MEDIAPIPE)',
-    roi: 'ROI LOCK',
-    diff: 'SILHOUETTE DIFF',
-    path: 'MOTION SPLINE',
-  };
+  $('slider-edge').addEventListener('input', (e) => {
+    slot0.edgeThreshold = Number(e.target.value);
+    $('val-edge').textContent = e.target.value;
+    if (slot0.cutoutMethod !== 'ai') {
+      compositor.rebuildCutout(0);
+      refreshCharThumb();
+    }
+  });
 
-  const MODE_HINT = {
-    flow: 'Drag on frame to lock an ROI target',
-    pose: '33-point skeleton tracking for MimicMotion (best on Webcam or Video)',
-    roi: 'Click & drag a bounding box around any moving subject',
-    diff: 'Detects active motion regions automatically',
-    path: 'Click & drag on frame to draw a custom motion trajectory',
-  };
-
-  document.querySelectorAll('.mode-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const mode = btn.dataset.mode;
-      tracker.mode = mode;
-      document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      $('tracker-mode-badge').textContent = MODE_BADGE[mode] || mode.toUpperCase();
-      $('vp-hint').textContent = MODE_HINT[mode] || '';
-      if (mode === 'pose') {
-        state.overlays.pose = true;
-        $('ov-pose').classList.add('active');
-        ensurePoseTracker();
-      }
-      if (mode === 'path' && tracker.manualPath.length < 2) {
-        showToast('Draw a curve directly on the viewport to steer motion');
+  // -------------------- Step 3: Custom Background --------------------
+  document.querySelectorAll('[data-bgmode]').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const mode = tab.dataset.bgmode;
+      compositor.bgMode = mode;
+      document.querySelectorAll('[data-bgmode]').forEach((t) => t.classList.toggle('active', t === tab));
+      document.querySelectorAll('.bg-pane').forEach((p) => { p.hidden = p.id !== `bgpane-${mode}`; });
+      updateBgBadge();
+      if (mode === 'base_video' && state.motionMode === 'idle') {
+        showToast('Upload a Base Video in Step 1 to use it as your background.');
       }
     });
   });
 
-  const DENSITY_LABELS = { 1: '10×6', 2: '14×8', 3: '18×10', 4: '22×12' };
+  function updateBgBadge() {
+    if (compositor.bgMode === 'base_video') {
+      $('vp-bg-label').textContent = 'BASE VIDEO BG';
+    } else if (compositor.bgMode === 'preset') {
+      const p = window.BG_PRESETS[compositor.bgPreset];
+      $('vp-bg-label').textContent = (p ? p.label : 'SCENE').toUpperCase();
+    } else if (compositor.bgMode === 'prompt') {
+      $('vp-bg-label').textContent = 'PROMPT SCENE';
+    } else {
+      $('vp-bg-label').textContent = compositor.bgIsVideo ? 'CUSTOM BG VIDEO' : 'CUSTOM BG PHOTO';
+    }
+  }
 
-  $('slider-sensitivity').addEventListener('input', (e) => {
-    tracker.sensitivity = Number(e.target.value);
-    $('val-sensitivity').textContent = `${tracker.sensitivity}%`;
+  document.querySelectorAll('.preset-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      compositor.bgPreset = card.dataset.preset;
+      compositor.bgMode = 'preset';
+      document.querySelectorAll('.preset-card').forEach((c) => c.classList.toggle('active', c === card));
+      updateBgBadge();
+    });
   });
 
-  $('slider-density').addEventListener('input', (e) => {
-    tracker.densityLevel = Number(e.target.value);
-    $('val-density').textContent = DENSITY_LABELS[tracker.densityLevel] || '14×8';
-  });
-
-  $('slider-smoothing').addEventListener('input', (e) => {
-    tracker.smoothing = Number(e.target.value) / 100;
-    $('val-smoothing').textContent = `${e.target.value}%`;
-  });
-
-  $('slider-trail').addEventListener('input', (e) => {
-    tracker.trailLength = Number(e.target.value);
-    $('val-trail').textContent = `${tracker.trailLength}f`;
-  });
-
-  // -------------------- Generator controls --------------------
-  $('prompt-input').addEventListener('input', (e) => {
-    synth.setPrompt(e.target.value);
-  });
-
-  $('btn-clear-prompt').addEventListener('click', () => {
-    const def = 'Rain-soaked cyberpunk alley at dusk, warm amber reflections, drifting mist, dramatic camera momentum';
-    $('prompt-input').value = def;
-    synth.setPrompt(def);
+  $('bg-prompt-input').addEventListener('input', (e) => {
+    compositor.setBgPrompt(e.target.value);
+    compositor.bgMode = 'prompt';
+    updateBgBadge();
   });
 
   document.querySelectorAll('.prompt-chip').forEach((chip) => {
     chip.addEventListener('click', () => {
-      $('prompt-input').value = chip.dataset.prompt;
-      synth.setPrompt(chip.dataset.prompt);
-      showToast(`Applied prompt preset: ${chip.textContent}`);
+      $('bg-prompt-input').value = chip.dataset.bgprompt;
+      compositor.setBgPrompt(chip.dataset.bgprompt);
+      compositor.bgMode = 'prompt';
+      updateBgBadge();
+      showToast(`Background set: ${chip.textContent}`);
     });
   });
 
-  document.querySelectorAll('.style-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const style = btn.dataset.style;
-      synth.setStyle(style);
-      document.querySelectorAll('.style-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      $('label-style-name').textContent = synth.getStyleLabel();
-    });
-  });
-
-  $('slider-influence').addEventListener('input', (e) => {
-    synth.motionInfluence = Number(e.target.value) / 100;
-    $('val-influence').textContent = `${e.target.value}%`;
-  });
-
-  $('select-provider').addEventListener('change', (e) => {
-    const v = e.target.value;
-    $('mimicmotion-panel').hidden = v !== 'mimicmotion';
-    $('custom-endpoint-wrap').hidden = v !== 'custom';
-    $('workers-ai-note').hidden = v !== 'workers-ai';
-    $('status-text').textContent =
-      v === 'mimicmotion' ? 'MimicMotion GPU Link' :
-      v === 'local' ? 'Free Local Engine' :
-      v === 'workers-ai' ? 'Workers AI Ready' :
-      'Custom API Endpoint';
-    $('gen-meta').textContent =
-      v === 'mimicmotion' ? 'Runs on your free Colab T4 or local GPU' :
-      v === 'local' ? 'Zero API cost · Renders real WebM video locally' :
-      v === 'workers-ai' ? 'Uses /api/generate free daily tier + local motion render' :
-      'Sends tracked motion JSON + keyframe to your custom endpoint';
-    if (v === 'mimicmotion') {
-      state.overlays.pose = true;
-      $('ov-pose').classList.add('active');
-    }
-  });
-
-  $('input-mimic-ref').addEventListener('change', (e) => {
+  $('input-bg-image').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
-    state.mimicRefFile = file;
-    if (state.mimicRefPreviewUrl) URL.revokeObjectURL(state.mimicRefPreviewUrl);
-    state.mimicRefPreviewUrl = URL.createObjectURL(file);
-    $('mimic-ref-thumb').innerHTML = `<img src="${state.mimicRefPreviewUrl}" alt="Character reference photo" />`;
-    showToast(`Reference photo ready: ${file.name}`);
+    state.bgRawFile = file;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        compositor.setBgUploadedImage(img);
+        $('bg-upload-status').textContent = `Active photo: ${file.name}`;
+        updateBgBadge();
+        showToast(`Background photo applied: ${file.name}`);
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
     e.target.value = '';
   });
 
-  $('mimic-url-input').addEventListener('change', (e) => {
-    try {
-      localStorage.setItem('kinetic.mimicUrl', e.target.value.trim());
-    } catch {}
+  $('input-bg-video').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    state.bgRawFile = file;
+    compositor.setBgUploadedVideo(file);
+    $('bg-upload-status').textContent = `Active video: ${file.name}`;
+    updateBgBadge();
+    showToast(`Looping background video: ${file.name}`);
+    e.target.value = '';
   });
 
-  $('btn-mimic-test').addEventListener('click', async () => {
-    const base = $('mimic-url-input').value.trim().replace(/\/+$/, '');
-    const statusEl = $('mimic-status');
-    if (!base) {
-      statusEl.textContent = 'Paste your https://*.trycloudflare.com URL first';
-      statusEl.className = 'mimic-status err';
-      return;
+  $('slider-lighting').addEventListener('input', (e) => {
+    compositor.lightingMatch = Number(e.target.value) / 100;
+    $('val-lighting').textContent = `${e.target.value}%`;
+  });
+
+  $('slider-shadow').addEventListener('input', (e) => {
+    compositor.shadowStrength = Number(e.target.value) / 100;
+    $('val-shadow').textContent = `${e.target.value}%`;
+  });
+
+  // -------------------- Transport & Canvas Controls --------------------
+  $('btn-toggle-pip').addEventListener('click', () => {
+    state.showPip = !state.showPip;
+    $('btn-toggle-pip').classList.toggle('active', state.showPip);
+    $('motion-pip').hidden = !(state.showPip && state.motionMode !== 'idle');
+  });
+
+  $('btn-toggle-pose').addEventListener('click', async () => {
+    state.showPose = !state.showPose;
+    $('btn-toggle-pose').classList.toggle('active', state.showPose);
+    if (state.showPose && !poseTracker.ready) {
+      showToast('Loading MediaPipe AI Pose model…', 3500);
+      const ok = await poseTracker.init();
+      showToast(ok ? 'AI Pose tracking active' : 'AI Pose unavailable offline');
     }
-    try { localStorage.setItem('kinetic.mimicUrl', base); } catch {}
-    statusEl.textContent = 'Checking GPU server…';
-    statusEl.className = 'mimic-status';
-    try {
-      const res = await fetch(`${base}/health`, { method: 'GET' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const info = await res.json();
-      const gpu = info.gpu_name || (info.cuda ? 'CUDA GPU' : 'CPU');
-      const vram = info.vram_gb ? ` · ${info.vram_gb}GB` : '';
-      const weights = info.weights_ready ? 'weights OK' : 'weights missing';
-      statusEl.textContent = `ONLINE: ${gpu}${vram} · ${weights}`;
-      statusEl.className = 'mimic-status ok';
-      showToast('Connected to Tencent MimicMotion backend');
-    } catch (err) {
-      statusEl.textContent = `Offline or blocked (${err.message.slice(0, 38)})`;
-      statusEl.className = 'mimic-status err';
-    }
   });
 
-  // -------------------- Transport controls --------------------
-  function togglePlay() {
-    state.playing = !state.playing;
-    $('icon-pause').hidden = !state.playing;
-    $('icon-play').hidden = state.playing;
-    if (scenes.videoEl && (scenes.type === 'video' || scenes.type === 'webcam')) {
-      if (state.playing) scenes.videoEl.play().catch(() => {});
-      else scenes.videoEl.pause();
-    }
-  }
-
-  $('btn-play-pause').addEventListener('click', togglePlay);
-  $('btn-step-back').addEventListener('click', () => {
-    state.tSec = Math.max(0, state.tSec - 1 / 30);
-    renderSingleTick(true);
-  });
-  $('btn-step-fwd').addEventListener('click', () => {
-    state.tSec += 1 / 30;
-    renderSingleTick(true);
-  });
-  $('btn-reset-track').addEventListener('click', () => {
-    tracker.clearROI();
-    tracker.clearPath();
-    tracker.heatBuffer.fill(0);
-    showToast('Cleared ROI lock, path spline & heatmap');
-  });
-
-  // -------------------- Interactive viewport pointers --------------------
-  function getNormPos(clientX, clientY) {
-    const rect = stageCanvas.getBoundingClientRect();
+  function getNorm(clientX, clientY) {
+    const r = stageCanvas.getBoundingClientRect();
     return {
-      x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+      x: Math.max(0.05, Math.min(0.95, (clientX - r.left) / r.width)),
+      y: Math.max(0.15, Math.min(0.95, (clientY - r.top) / r.height)),
     };
   }
 
-  const splitHandle = $('split-handle');
-  splitHandle.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    state.draggingSplit = true;
-    splitHandle.setPointerCapture(e.pointerId);
-  });
-  splitHandle.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowLeft') state.splitPos = Math.max(0.05, state.splitPos - 0.04);
-    if (e.key === 'ArrowRight') state.splitPos = Math.min(0.95, state.splitPos + 0.04);
-    updateSplitUI();
-  });
-
   stageCanvas.addEventListener('pointerdown', (e) => {
-    const pos = getNormPos(e.clientX, e.clientY);
-    if (tracker.mode === 'path') {
-      state.drawingPath = true;
-      tracker.clearPath();
-      tracker.addPathPoint(pos.x, pos.y);
-    } else {
-      state.draggingROI = true;
-      state.roiStart = pos;
-      state.dragBox = { x: pos.x, y: pos.y, w: 0, h: 0 };
-    }
+    const p = getNorm(e.clientX, e.clientY);
+    state.draggingChar = true;
+    state.dragOffsetX = slot0.x - p.x;
+    state.dragOffsetY = slot0.y - p.y;
     stageCanvas.setPointerCapture(e.pointerId);
   });
 
   window.addEventListener('pointermove', (e) => {
-    if (state.draggingSplit) {
-      const pos = getNormPos(e.clientX, e.clientY);
-      state.splitPos = Math.max(0.05, Math.min(0.95, pos.x));
-      updateSplitUI();
-      return;
-    }
-    if (state.drawingPath) {
-      const pos = getNormPos(e.clientX, e.clientY);
-      tracker.addPathPoint(pos.x, pos.y);
-      return;
-    }
-    if (state.draggingROI && state.roiStart) {
-      const pos = getNormPos(e.clientX, e.clientY);
-      state.dragBox = {
-        x: Math.min(state.roiStart.x, pos.x),
-        y: Math.min(state.roiStart.y, pos.y),
-        w: Math.abs(pos.x - state.roiStart.x),
-        h: Math.abs(pos.y - state.roiStart.y),
-      };
+    if (!state.draggingChar) return;
+    const p = getNorm(e.clientX, e.clientY);
+    slot0.x = Math.max(0.08, Math.min(0.92, p.x + state.dragOffsetX));
+    slot0.y = Math.max(0.28, Math.min(0.88, p.y + state.dragOffsetY));
+  });
+
+  window.addEventListener('pointerup', () => { state.draggingChar = false; });
+
+  $('btn-reset-pos').addEventListener('click', () => {
+    slot0.x = 0.5;
+    slot0.y = 0.54;
+    slot0.scale = 0.82;
+    $('slider-char-scale').value = 82;
+    $('val-char-scale').textContent = '82%';
+    showToast('Character centered');
+  });
+
+  $('btn-play-pause').addEventListener('click', () => {
+    state.playing = !state.playing;
+    $('icon-pause').hidden = !state.playing;
+    $('icon-play').hidden = state.playing;
+    if (state.motionMode !== 'idle') {
+      if (state.playing) motionVideo.play().catch(() => {});
+      else motionVideo.pause();
     }
   });
 
-  window.addEventListener('pointerup', () => {
-    state.draggingSplit = false;
-    if (state.drawingPath) {
-      state.drawingPath = false;
-      if (tracker.manualPath.length >= 2) {
-        showToast(`Motion spline captured (${tracker.manualPath.length} nodes)`);
-      }
-    }
-    if (state.draggingROI) {
-      state.draggingROI = false;
-      if (state.dragBox && state.dragBox.w > 0.04 && state.dragBox.h > 0.04) {
-        tracker.setROI(state.dragBox.x, state.dragBox.y, state.dragBox.w, state.dragBox.h);
-        showToast('ROI target locked — tracking across frames');
-      }
-      state.dragBox = null;
-      state.roiStart = null;
-    }
+  $('btn-save-ref').addEventListener('click', async () => {
+    const blob = await compositor.exportCompositeRefBlob(768, 1024, motionVideo);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'kinetic-frame.jpg';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast('Saved composited frame!');
   });
 
-  // -------------------- Generation / Recording --------------------
-  async function maybeFetchRemoteKeyframe(sourceCanvas) {
-    const provider = $('select-provider').value;
-    if (provider === 'local') return;
+  // -------------------- Step 4: Generation --------------------
+  document.querySelectorAll('[data-engine]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.engine = btn.dataset.engine;
+      document.querySelectorAll('[data-engine]').forEach((b) => b.classList.toggle('active', b === btn));
+      $('colab-box').hidden = state.engine !== 'mimic';
+      $('local-dur-row').hidden = state.engine !== 'local';
+      $('status-text').textContent = state.engine === 'mimic' ? 'Full AI · Colab T4' : 'Ready · Free Mode';
+      $('gen-hint').textContent =
+        state.engine === 'mimic'
+          ? 'Runs rembg + AI background + Tencent MimicMotion on Colab'
+          : 'Renders real playable WebM right in your browser ($0)';
+    });
+  });
 
-    const endpoint = provider === 'workers-ai' ? '/api/generate' : $('custom-endpoint-input').value.trim();
-    if (!endpoint) {
-      showToast('No custom endpoint URL set — using free local synth instead');
+  $('mimic-url-input').addEventListener('change', (e) => {
+    try { localStorage.setItem('kinetic.mimicUrl', e.target.value.trim()); } catch {}
+  });
+
+  $('btn-mimic-test').addEventListener('click', async () => {
+    const base = $('mimic-url-input').value.trim().replace(/\/+$/, '');
+    const st = $('mimic-status');
+    if (!base) {
+      st.textContent = 'Paste your https://*.trycloudflare.com URL first';
+      st.className = 'mimic-status err';
       return;
     }
-
-    $('btn-generate-label').textContent = 'Requesting AI Keyframe…';
-    const payload = {
-      prompt: $('prompt-input').value.trim(),
-      style: synth.style,
-      motion: tracker.exportJSON({ source: scenes.type }),
-      keyframe: sourceCanvas.toDataURL('image/jpeg', 0.7),
-    };
-
+    try { localStorage.setItem('kinetic.mimicUrl', base); } catch {}
+    st.textContent = 'Checking GPU server…';
+    st.className = 'mimic-status';
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(errText || `HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      if (data.image) {
-        await new Promise((resolve) => {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => {
-            synth.setAIKeyframe(img);
-            resolve();
-          };
-          img.onerror = resolve;
-          img.src = data.image;
-        });
-        showToast('AI keyframe received & blended with live motion tracker');
-      } else {
-        showToast(data.message || 'Endpoint responded — continuing with local motion synth');
-      }
+      const res = await fetch(`${base}/health`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const info = await res.json();
+      st.textContent = `ONLINE: ${info.gpu_name || 'GPU'} ${info.vram_gb ? info.vram_gb + 'GB' : ''}`;
+      st.className = 'mimic-status ok';
+      showToast('Connected to Colab GPU server!');
     } catch (err) {
-      showToast(`Remote endpoint unavailable (${err.message.slice(0, 48)}) — rendering locally`, 4000);
+      st.textContent = `Offline (${err.message.slice(0, 34)})`;
+      st.className = 'mimic-status err';
     }
+  });
+
+  async function canvasToBlob(canvas, type = 'image/jpeg', q = 0.92) {
+    return new Promise((res) => canvas.toBlob(res, type, q));
   }
 
-  function recordSourceClip(durationSec = 3) {
+  function recordMotionVideo(durationSec = 3) {
     return new Promise((resolve, reject) => {
-      if (typeof MediaRecorder === 'undefined') {
-        reject(new Error('MediaRecorder unavailable for capturing motion clip.'));
-        return;
-      }
-      const stream = scenes.canvas.captureStream(15);
+      const recCanvas = document.createElement('canvas');
+      recCanvas.width = 576;
+      recCanvas.height = 1024;
+      const rCtx = recCanvas.getContext('2d');
+      const timer = setInterval(() => {
+        if (motionVideo.readyState >= 2) {
+          rCtx.drawImage(motionVideo, 0, 0, recCanvas.width, recCanvas.height);
+        }
+      }, 66);
+      const stream = recCanvas.captureStream(15);
       const mime = ['video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
       const chunks = [];
-      const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2_000_000 } : undefined);
+      const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
-      rec.onerror = (e) => { stream.getTracks().forEach((t) => t.stop()); reject(e.error || new Error('Record failed')); };
+      rec.onerror = (e) => { clearInterval(timer); stream.getTracks().forEach((t) => t.stop()); reject(e.error); };
       rec.onstop = () => {
+        clearInterval(timer);
         stream.getTracks().forEach((t) => t.stop());
         resolve(new Blob(chunks, { type: mime || 'video/webm' }));
       };
@@ -513,210 +469,180 @@
     });
   }
 
-  async function generateMimicMotion() {
+  async function generateFullAIMimicMotion() {
     const base = $('mimic-url-input').value.trim().replace(/\/+$/, '');
     if (!base) {
-      showToast('Paste your free Colab / GPU URL (see Deploy Free tab)', 3800);
-      $('mimic-url-input').focus();
+      showToast('Paste your Colab URL first — or tap "Open Free Colab T4 Notebook"', 4000);
       return;
     }
-    if (!state.mimicRefFile) {
-      showToast('Upload a Character Reference Photo first', 3600);
+    if (state.motionMode === 'idle') {
+      showToast('Upload a Base Video or enable Webcam in Step 1 first!', 4000);
       return;
     }
 
     const genBtn = $('btn-generate');
-    const topBtn = $('btn-record-top');
-    const statusEl = $('mimic-status');
-    const progressEl = $('gen-progress');
-    const progressFill = $('gen-progress-fill');
-
+    const topBtn = $('btn-render-top');
+    const st = $('mimic-status');
     genBtn.disabled = true;
     topBtn.disabled = true;
-    progressEl.hidden = false;
-    progressFill.style.width = '18%';
+    $('gen-progress').hidden = false;
+    $('gen-progress-fill').style.width = '20%';
     $('status-dot').classList.add('busy');
 
     try {
-      let motionBlob = state.uploadedVideoFile;
-      let motionName = motionBlob ? motionBlob.name : 'motion.webm';
-      if (!motionBlob || scenes.type !== 'video') {
-        $('btn-generate-label').textContent = 'Recording 3s motion clip…';
-        statusEl.textContent = 'Capturing 3s motion reference…';
-        statusEl.className = 'mimic-status';
-        motionBlob = await recordSourceClip(3);
-        motionName = 'motion.webm';
+      $('btn-generate-label').textContent = 'Preparing reference & motion…';
+      const refBlob = slot0.rawFile || (await canvasToBlob(slot0.rawCanvas, 'image/jpeg', 0.92));
+
+      let vidBlob = state.motionVideoFile;
+      let vidName = vidBlob ? vidBlob.name : 'motion.webm';
+      if (state.motionMode === 'webcam' || !vidBlob) {
+        st.textContent = 'Recording 3s webcam motion…';
+        vidBlob = await recordMotionVideo(3);
+        vidName = 'motion.webm';
       }
 
-      progressFill.style.width = '40%';
-      $('btn-generate-label').textContent = 'Running MimicMotion on GPU…';
-      statusEl.textContent = 'Sending to GPU (may take 1–4 min on T4)…';
-      statusEl.className = 'mimic-status';
-
       const form = new FormData();
-      form.append('ref_image', state.mimicRefFile, state.mimicRefFile.name || 'ref.jpg');
-      form.append('ref_video', motionBlob, motionName);
+      form.append('ref_image', refBlob, slot0.rawFile ? slot0.rawFile.name : 'character.jpg');
+      form.append('ref_video', vidBlob, vidName);
+      form.append('bg_mode', compositor.bgMode);
+      form.append('bg_prompt', compositor.bgPrompt || '');
+      if (compositor.bgMode === 'upload' && state.bgRawFile && !compositor.bgIsVideo) {
+        form.append('bg_image', state.bgRawFile, state.bgRawFile.name);
+      } else if (compositor.bgMode === 'preset') {
+        const compBlob = await compositor.exportCompositeRefBlob(576, 1024, motionVideo);
+        form.append('composite_ref', compBlob, 'composite_ref.jpg');
+      }
       form.append('num_frames', $('mimic-frames').value || '16');
       form.append('num_inference_steps', $('mimic-steps').value || '20');
       form.append('seed', $('mimic-seed').value || '42');
       form.append('resolution', '576');
       form.append('fps', '15');
-      form.append('frames_overlap', '6');
-      form.append('guidance_scale', '2.0');
-      form.append('sample_stride', '2');
 
-      const res = await fetch(`${base}/api/mimicmotion`, {
-        method: 'POST',
-        body: form,
-      });
+      $('gen-progress-fill').style.width = '45%';
+      $('btn-generate-label').textContent = 'Generating AI Video on GPU…';
+      st.textContent = 'Running rembg + AI background + MimicMotion (1–4 min)…';
+      st.className = 'mimic-status';
 
+      const res = await fetch(`${base}/api/mimicmotion`, { method: 'POST', body: form });
       if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(errText.slice(0, 120) || `HTTP ${res.status}`);
+        const err = await res.text().catch(() => '');
+        throw new Error(err.slice(0, 120) || `HTTP ${res.status}`);
       }
 
-      progressFill.style.width = '92%';
-      const mp4Blob = await res.blob();
-      const url = URL.createObjectURL(mp4Blob);
-      const thumb = state.mimicRefPreviewUrl || '';
+      $('gen-progress-fill').style.width = '95%';
+      const mp4 = await res.blob();
       const frames = Number($('mimic-frames').value) || 16;
-
       const take = {
         id: `take-${Date.now()}`,
         index: state.takes.length + 1,
-        blob: mp4Blob,
-        url,
-        thumb,
+        url: URL.createObjectURL(mp4),
+        thumb: compositor.outCanvas.toDataURL('image/jpeg', 0.72),
         duration: Math.round((frames / 15) * 10) / 10,
         resolution: '576×1024',
-        sizeKB: Math.round(mp4Blob.size / 1024),
-        style: 'mimicmotion',
+        sizeKB: Math.round(mp4.size / 1024),
         ext: 'mp4',
-        prompt: `Tencent MimicMotion · ${frames}f · seed ${$('mimic-seed').value}`,
+        prompt: `MimicMotion · ${$('vp-bg-label').textContent}`,
         createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
-
       state.takes.unshift(take);
       renderTakes();
-      statusEl.textContent = `Done! Rendered ${take.sizeKB} KB MP4`;
-      statusEl.className = 'mimic-status ok';
-      showToast(`MimicMotion Take #${take.index} ready (${take.sizeKB} KB · MP4)`, 4200);
+      st.textContent = `Done! ${take.sizeKB} KB MP4 ready`;
+      st.className = 'mimic-status ok';
+      showToast(`AI Video Take #${take.index} ready!`, 4000);
     } catch (err) {
-      statusEl.textContent = `Error: ${err.message.slice(0, 60)}`;
-      statusEl.className = 'mimic-status err';
-      showToast(`MimicMotion error: ${err.message.slice(0, 70)}`, 4600);
+      st.textContent = `Error: ${err.message.slice(0, 56)}`;
+      st.className = 'mimic-status err';
+      showToast(`Generation failed: ${err.message.slice(0, 72)}`, 4500);
     } finally {
       genBtn.disabled = false;
       topBtn.disabled = false;
-      $('btn-generate-label').textContent = 'Generate AI Video';
-      progressEl.hidden = true;
-      progressFill.style.width = '0%';
+      $('btn-generate-label').textContent = 'Generate Video';
+      $('gen-progress').hidden = true;
+      $('gen-progress-fill').style.width = '0%';
       $('status-dot').classList.remove('busy');
     }
   }
 
-  async function generateClip() {
-    if ($('select-provider').value === 'mimicmotion') {
-      await generateMimicMotion();
+  async function generateVideo() {
+    if (state.engine === 'mimic') {
+      await generateFullAIMimicMotion();
       return;
     }
 
-    if (synth.recording) {
-      synth.forceStopRecording();
+    if (compositor.recording) {
+      compositor.forceStop();
       return;
     }
 
-    const duration = Number($('select-duration').value) || 5;
-    const resolution = $('select-res').value || '1280x720';
-    const genBtn = $('btn-generate');
-    const topBtn = $('btn-record-top');
-    const progressEl = $('gen-progress');
-    const progressFill = $('gen-progress-fill');
-
-    if (!state.playing) togglePlay();
-
-    genBtn.disabled = true;
-    topBtn.disabled = true;
+    const dur = Number($('select-duration').value) || 5;
+    if (!state.playing) $('btn-play-pause').click();
+    $('btn-generate-label').textContent = 'Stop Early';
+    $('gen-progress').hidden = false;
+    $('rec-badge').hidden = false;
     $('status-dot').classList.add('busy');
 
     try {
-      const currentFrame = scenes.renderFrame(state.tSec);
-      await maybeFetchRemoteKeyframe(currentFrame);
-
-      genBtn.disabled = false;
-      topBtn.disabled = false;
-      $('btn-generate-label').textContent = 'Stop Early';
-      progressEl.hidden = false;
-      progressFill.style.width = '0%';
-      $('rec-badge').hidden = false;
-
-      const take = await synth.startRecording(duration, resolution, 30);
+      const take = await compositor.startRecording(dur, 30);
       take.id = `take-${Date.now()}`;
       take.index = state.takes.length + 1;
-      take.ext = 'webm';
+      take.prompt = `${$('vp-bg-label').textContent} · ${$('vp-motion-label').textContent}`;
       state.takes.unshift(take);
       renderTakes();
-      showToast(`Saved Take #${take.index} (${take.sizeKB} KB · WebM)`, 3400);
+      showToast(`Saved Video Take #${take.index} (${take.sizeKB} KB · WebM)`);
     } catch (err) {
-      showToast(`Render error: ${err.message}`, 4000);
+      showToast(`Could not render: ${err.message}`);
     } finally {
-      genBtn.disabled = false;
-      topBtn.disabled = false;
-      $('btn-generate-label').textContent = 'Generate AI Video';
-      progressEl.hidden = true;
-      progressFill.style.width = '0%';
+      $('btn-generate-label').textContent = 'Generate Video';
+      $('gen-progress').hidden = true;
+      $('gen-progress-fill').style.width = '0%';
       $('rec-badge').hidden = true;
       $('status-dot').classList.remove('busy');
     }
   }
 
-  $('btn-generate').addEventListener('click', generateClip);
-  $('btn-record-top').addEventListener('click', generateClip);
+  $('btn-generate').addEventListener('click', generateVideo);
+  $('btn-render-top').addEventListener('click', generateVideo);
 
   function renderTakes() {
     const row = $('takes-row');
     $('takes-count').textContent = String(state.takes.length);
-
     if (state.takes.length === 0) {
-      row.innerHTML = `<div class="takes-empty" id="takes-empty">Click <strong>Generate AI Video</strong> to capture motion vectors and render a playable <code>.webm</code> clip — 100% free in your browser.</div>`;
+      row.innerHTML = `<div class="takes-empty" id="takes-empty">Upload a <strong>Base Video</strong>, add your <strong>Character Photo</strong>, pick or describe a <strong>Background</strong>, and hit <strong>Generate Video</strong>.</div>`;
       return;
     }
-
     row.innerHTML = '';
     for (const take of state.takes) {
       const ext = take.ext || 'webm';
-      const card = document.createElement('div');
-      card.className = 'take-item';
-      card.innerHTML = `
+      const el = document.createElement('div');
+      el.className = 'take-item';
+      el.innerHTML = `
         <div class="take-thumb">
-          <img src="${take.thumb}" alt="Preview thumbnail for Take ${take.index}" />
-          <span class="take-badge">${take.duration}s · ${take.style.toUpperCase()}</span>
+          <img src="${take.thumb}" alt="Take ${take.index} thumbnail" />
+          <span class="take-badge">${take.duration}s · ${ext.toUpperCase()}</span>
         </div>
         <div class="take-info">
           <div style="min-width:0">
-            <div class="take-title">Take #${take.index} · ${take.style}</div>
-            <div class="take-sub">${take.resolution} · ${take.sizeKB} KB · ${ext.toUpperCase()}</div>
+            <div class="take-title">Take #${take.index}</div>
+            <div class="take-sub">${take.resolution} · ${take.sizeKB} KB</div>
           </div>
-          <a class="take-dl" href="${take.url}" download="kinetic-take-${take.index}.${ext}" title="Download ${ext.toUpperCase()}" aria-label="Download Take ${take.index}">
+          <a class="take-dl" href="${take.url}" download="kinetic-take-${take.index}.${ext}" aria-label="Download Take ${take.index}">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </a>
-        </div>
-      `;
-      card.addEventListener('click', (e) => {
+        </div>`;
+      el.addEventListener('click', (e) => {
         if (e.target.closest('.take-dl')) return;
         openTakeModal(take);
       });
-      row.appendChild(card);
+      row.appendChild(el);
     }
   }
 
-  // -------------------- Take modal --------------------
   function openTakeModal(take) {
     const ext = take.ext || 'webm';
     state.activeModalTakeId = take.id;
-    $('take-modal-title').textContent = `Take #${take.index} · ${take.style.toUpperCase()}`;
+    $('take-modal-title').textContent = `Take #${take.index}`;
     $('take-modal-meta').textContent = `${take.duration}s · ${take.resolution} · ${take.sizeKB} KB · ${ext.toUpperCase()} · ${take.createdAt}`;
-    $('take-modal-prompt').textContent = take.prompt || 'Motion-driven render';
+    $('take-modal-prompt').textContent = take.prompt || '';
     $('modal-video').src = take.url;
     $('btn-modal-download').href = take.url;
     $('btn-modal-download').download = `kinetic-take-${take.index}.${ext}`;
@@ -725,317 +651,78 @@
     $('modal-video').play().catch(() => {});
   }
 
-  function closeTakeModal() {
+  function closeModal() {
     $('take-modal').hidden = true;
     $('modal-video').pause();
     $('modal-video').src = '';
     state.activeModalTakeId = null;
   }
 
-  $('btn-close-modal').addEventListener('click', closeTakeModal);
-  $('take-modal').addEventListener('click', (e) => {
-    if (e.target === $('take-modal')) closeTakeModal();
-  });
+  $('btn-close-modal').addEventListener('click', closeModal);
+  $('take-modal').addEventListener('click', (e) => { if (e.target === $('take-modal')) closeModal(); });
   $('btn-modal-delete').addEventListener('click', () => {
-    const idx = state.takes.findIndex((t) => t.id === state.activeModalTakeId);
-    if (idx !== -1) {
-      URL.revokeObjectURL(state.takes[idx].url);
-      state.takes.splice(idx, 1);
-      renderTakes();
-    }
-    closeTakeModal();
+    const i = state.takes.findIndex((t) => t.id === state.activeModalTakeId);
+    if (i !== -1) { URL.revokeObjectURL(state.takes[i].url); state.takes.splice(i, 1); renderTakes(); }
+    closeModal();
   });
-
-  // -------------------- Motion Data & Exports --------------------
-  function getExportPayload() {
-    return tracker.exportJSON({
-      source: scenes.type,
-      demoScene: scenes.type === 'demo' ? scenes.demoId : null,
-      style: synth.style,
-      prompt: synth.prompt,
-      motionInfluence: synth.motionInfluence,
-    });
-  }
-
-  function downloadBlob(content, filename, type) {
-    const blob = new Blob([content], { type });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }
-
-  function exportJSON() {
-    const json = JSON.stringify(getExportPayload(), null, 2);
-    downloadBlob(json, `kinetic-motion-${Date.now()}.json`, 'application/json');
-    showToast('Downloaded Motion JSON payload');
-  }
-
-  $('btn-export-json-top').addEventListener('click', exportJSON);
-  $('btn-download-json').addEventListener('click', exportJSON);
-
-  $('btn-copy-json').addEventListener('click', async () => {
-    const json = JSON.stringify(getExportPayload(), null, 2);
-    try {
-      await navigator.clipboard.writeText(json);
-      showToast('Motion JSON copied to clipboard');
-    } catch {
-      showToast('Copy failed — use Download JSON instead');
-    }
-  });
-
-  $('btn-export-csv').addEventListener('click', () => {
-    const rows = ['frame,time_s,energy_pct,pan_x,pan_y,zoom,mean_speed,vectors,centroid_x,centroid_y'];
-    for (const h of tracker.history) {
-      rows.push([h.f, h.t, h.energy, h.panX, h.panY, h.zoom, h.speed, h.vecCount, h.centroid.x, h.centroid.y].join(','));
-    }
-    downloadBlob(rows.join('\n'), `kinetic-motion-${Date.now()}.csv`, 'text/csv');
-    showToast('Downloaded Motion CSV');
-  });
-
-  $('btn-clear-history').addEventListener('click', () => {
-    tracker.history = [];
-    refreshMotionDataView();
-  });
-
-  document.querySelectorAll('.copy-chip').forEach((chip) => {
-    chip.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(chip.dataset.copy);
-        const old = chip.textContent;
-        chip.textContent = 'Copied';
-        setTimeout(() => (chip.textContent = old), 1400);
-      } catch {
-        chip.textContent = 'Select & Copy';
-      }
-    });
-  });
-
-  function refreshMotionDataView() {
-    const payload = getExportPayload();
-    const text = JSON.stringify(payload, null, 2);
-    $('kpi-frames').textContent = String(payload.summary.totalFrames);
-    $('kpi-peak').textContent = `${payload.summary.peakEnergy}%`;
-    $('kpi-speed').textContent = `${payload.summary.meanSpeed} px/f`;
-    $('kpi-path').textContent = String(payload.manualPath.length);
-    $('json-size').textContent = `${(text.length / 1024).toFixed(1)} KB`;
-    // Keep preview snappy for large buffers
-    $('json-preview').textContent = text.length > 26000 ? `${text.slice(0, 26000)}\n  // … truncated in preview (full data in Download JSON)` : text;
-    drawChart();
-  }
-
-  function drawChart() {
-    const ctx = chartCtx;
-    const W = chartCanvas.width;
-    const H = chartCanvas.height;
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#0c0d10';
-    ctx.fillRect(0, 0, W, H);
-
-    // Subtle horizontal guides
-    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
-    ctx.lineWidth = 1;
-    for (let i = 1; i < 4; i++) {
-      const y = (H / 4) * i;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(W, y);
-      ctx.stroke();
-    }
-
-    const hist = tracker.history;
-    if (hist.length < 2) {
-      ctx.fillStyle = '#6f7584';
-      ctx.font = '12px "JetBrains Mono", monospace';
-      ctx.fillText('Collecting motion samples…', 20, H / 2);
-      return;
-    }
-
-    const plotSeries = (getter, color, width = 2) => {
-      ctx.beginPath();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      hist.forEach((h, i) => {
-        const x = (i / (hist.length - 1)) * W;
-        const y = getter(h);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
-    };
-
-    plotSeries((h) => H - (h.energy / 100) * (H - 22) - 10, '#f59e0b', 2.2);
-    plotSeries((h) => H * 0.5 - Math.max(-1, Math.min(1, h.panX / 3.5)) * (H * 0.36), '#2dd4bf', 1.8);
-    plotSeries((h) => H * 0.5 - Math.max(-1, Math.min(1, h.panY / 3.5)) * (H * 0.36), 'rgba(200,206,220,0.65)', 1.4);
-  }
-
-  // -------------------- Timeline Waveform --------------------
-  function drawTimeline() {
-    const ctx = timelineCtx;
-    const W = timelineCanvas.width;
-    const H = timelineCanvas.height;
-    ctx.clearRect(0, 0, W, H);
-
-    const hist = tracker.history;
-    if (hist.length === 0) return;
-
-    const bars = 96;
-    const barW = W / bars;
-    const start = Math.max(0, hist.length - bars);
-
-    for (let i = 0; i < bars; i++) {
-      const sample = hist[start + i];
-      if (!sample) continue;
-      const e = Math.min(1, sample.energy / 100);
-      const bh = Math.max(2, e * (H - 6));
-      const x = i * barW;
-      const y = (H - bh) * 0.5;
-      ctx.fillStyle = sample.energy > 55 ? '#f59e0b' : 'rgba(45, 212, 191, 0.65)';
-      ctx.fillRect(x + 1, y, Math.max(1.5, barW - 2), bh);
-    }
-  }
-
-  // -------------------- Telemetry meters --------------------
-  function setBipolarMeter(fillId, value, maxVal) {
-    const el = $(fillId);
-    const norm = Math.max(-1, Math.min(1, value / maxVal));
-    if (norm >= 0) {
-      el.style.left = '50%';
-      el.style.width = `${norm * 50}%`;
-    } else {
-      const w = -norm * 50;
-      el.style.left = `${50 - w}%`;
-      el.style.width = `${w}%`;
-    }
-  }
 
   function formatTimecode(sec) {
-    const totalFrames = Math.floor(sec * 30);
-    const ff = String(totalFrames % 30).padStart(2, '0');
-    const ss = String(Math.floor(sec) % 60).padStart(2, '0');
-    const mm = String(Math.floor(sec / 60) % 60).padStart(2, '0');
-    const hh = String(Math.floor(sec / 3600)).padStart(2, '0');
-    return `${hh}:${mm}:${ss}:${ff}`;
+    const f = String(Math.floor(sec * 30) % 30).padStart(2, '0');
+    const s = String(Math.floor(sec) % 60).padStart(2, '0');
+    const m = String(Math.floor(sec / 60) % 60).padStart(2, '0');
+    const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+    return `${h}:${m}:${s}:${f}`;
   }
 
   // -------------------- Main Render Loop --------------------
-  let uiTick = 0;
-
-  function renderSingleTick(forceAnalyze = false) {
-    const sourceCanvas = scenes.renderFrame(state.tSec);
-    if (state.playing || forceAnalyze) {
-      tracker.analyze(sourceCanvas, state.tSec);
-      if (state.overlays.pose && poseTracker.ready) {
-        poseTracker.detect(sourceCanvas, performance.now());
-      }
-    }
-    const genCanvas = synth.renderFrame(sourceCanvas, tracker, state.tSec);
-
-    // Composite to main stage canvas (full generated or split compare)
-    stageCtx.clearRect(0, 0, STAGE_W, STAGE_H);
-    if (state.overlays.compare) {
-      const splitX = Math.round(state.splitPos * STAGE_W);
-
-      // Left half: raw source + tracking overlays
-      stageCtx.save();
-      stageCtx.beginPath();
-      stageCtx.rect(0, 0, splitX, STAGE_H);
-      stageCtx.clip();
-      stageCtx.drawImage(sourceCanvas, 0, 0, STAGE_W, STAGE_H);
-      tracker.drawOverlays(stageCtx, STAGE_W, STAGE_H, state.overlays, { dragBox: state.dragBox });
-      if (state.overlays.pose && poseTracker.ready) {
-        poseTracker.drawSkeleton(stageCtx, STAGE_W, STAGE_H, { lineWidth: 4 });
-      }
-      stageCtx.restore();
-
-      // Right half: AI generated video output
-      stageCtx.save();
-      stageCtx.beginPath();
-      stageCtx.rect(splitX, 0, STAGE_W - splitX, STAGE_H);
-      stageCtx.clip();
-      stageCtx.drawImage(genCanvas, 0, 0, STAGE_W, STAGE_H);
-      if (state.overlays.pose && poseTracker.ready) {
-        poseTracker.drawSkeleton(stageCtx, STAGE_W, STAGE_H, { backgroundBlack: tracker.mode === 'pose', lineWidth: 4.5 });
-      }
-      // Keep active drag box / path visible across both sides
-      if (state.dragBox || tracker.manualPath.length >= 2) {
-        tracker.drawOverlays(
-          stageCtx,
-          STAGE_W,
-          STAGE_H,
-          { vectors: false, points: false, roi: false, heatmap: false },
-          { dragBox: state.dragBox }
-        );
-      }
-      stageCtx.restore();
-    } else {
-      stageCtx.drawImage(genCanvas, 0, 0, STAGE_W, STAGE_H);
-      if (state.overlays.vectors || state.overlays.points || state.overlays.roi || state.overlays.heatmap || state.dragBox) {
-        tracker.drawOverlays(stageCtx, STAGE_W, STAGE_H, state.overlays, { dragBox: state.dragBox });
-      }
-      if (state.overlays.pose && poseTracker.ready) {
-        poseTracker.drawSkeleton(stageCtx, STAGE_W, STAGE_H, { lineWidth: 4 });
-      }
-    }
-
-    // Recording progress update
-    if (synth.recording) {
-      const pct = synth.getRecordingProgress();
-      $('gen-progress-fill').style.width = `${Math.round(pct * 100)}%`;
-      $('rec-badge-text').textContent = `RENDERING ${Math.round(pct * 100)}%`;
-      synth.stopRecordingIfReady();
-    }
-  }
-
+  let tick = 0;
   function loop(now) {
-    const dt = Math.min(0.1, (now - state.lastFrameTs) / 1000);
-    state.lastFrameTs = now;
+    const dt = Math.min(0.1, (now - state.lastTs) / 1000);
+    state.lastTs = now;
+    if (state.playing) state.tSec += dt;
 
-    if (state.playing) {
-      state.tSec += dt;
-    }
+    let motionData = null;
+    let poses = null;
 
-    renderSingleTick(false);
-
-    // FPS tracking
-    if (dt > 0) {
-      state.fpsSamples.push(1 / dt);
-      if (state.fpsSamples.length > 20) state.fpsSamples.shift();
-    }
-
-    uiTick++;
-    if (uiTick % 3 === 0) {
-      const avgFps = state.fpsSamples.reduce((a, b) => a + b, 0) / Math.max(1, state.fpsSamples.length);
-      $('stat-fps').textContent = String(Math.round(avgFps));
-      $('stat-pts').textContent = String(tracker.features.length);
-      $('stat-vec').textContent = tracker.meanSpeed.toFixed(1);
-      $('timecode').textContent = formatTimecode(state.tSec);
-
-      $('tel-panx').textContent = tracker.panX.toFixed(1);
-      $('tel-tilty').textContent = tracker.panY.toFixed(1);
-      $('tel-energy').textContent = `${Math.round(tracker.energy)}%`;
-      $('tel-zoom').textContent = tracker.zoom.toFixed(1);
-
-      setBipolarMeter('bar-panx', tracker.panX, 3.5);
-      setBipolarMeter('bar-tilty', tracker.panY, 3.5);
-      setBipolarMeter('bar-zoom', tracker.zoom, 3.5);
-      $('bar-energy').style.width = `${Math.min(100, tracker.energy)}%`;
-
-      drawTimeline();
-
-      if (state.view === 'data' && uiTick % 12 === 0) {
-        refreshMotionDataView();
+    if (state.motionMode !== 'idle' && motionVideo.readyState >= 2) {
+      if (state.playing) {
+        motionData = tracker.analyze(motionVideo, state.tSec);
+        if (state.showPose && poseTracker.ready) {
+          poses = poseTracker.detect(motionVideo, now);
+        }
       }
+
+      if (state.showPip) {
+        pipCtx.save();
+        if (state.motionMode === 'webcam') {
+          pipCtx.translate(pipCanvas.width, 0);
+          pipCtx.scale(-1, 1);
+        }
+        pipCtx.drawImage(motionVideo, 0, 0, pipCanvas.width, pipCanvas.height);
+        pipCtx.restore();
+        if (state.showPose && poseTracker.ready) {
+          poseTracker.drawSkeleton(pipCtx, pipCanvas.width, pipCanvas.height, { lineWidth: 2.5 });
+        }
+      }
+    }
+
+    const out = compositor.renderFrame(motionData, state.tSec, poses, motionVideo);
+    stageCtx.drawImage(out, 0, 0, W, H);
+
+    if (compositor.recording) {
+      const pct = Math.round(compositor.getProgress() * 100);
+      $('gen-progress-fill').style.width = `${pct}%`;
+      $('rec-badge-text').textContent = `RENDERING ${pct}%`;
+      compositor.stopIfReady();
+    }
+
+    tick++;
+    if (tick % 4 === 0) {
+      $('timecode').textContent = formatTimecode(state.tSec);
     }
 
     requestAnimationFrame(loop);
   }
 
-  // Initialize default ROI hint & kick off loop
-  updateSplitUI();
   requestAnimationFrame(loop);
 })();

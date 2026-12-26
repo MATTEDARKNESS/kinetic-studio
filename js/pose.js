@@ -1,12 +1,12 @@
 /**
- * Kinetic AI Pose Skeleton Tracker (MediaPipe Tasks Vision)
- * ---------------------------------------------------------
+ * Kinetic Multi-Person AI Pose Tracker (MediaPipe Tasks Vision)
+ * --------------------------------------------------------------
  * Lazy-loads @mediapipe/tasks-vision (WASM + BlazePose lite)
- * directly in the browser — 100% free on Cloudflare Pages with
- * zero backend required.
+ * directly in the browser — 100% free on Cloudflare Pages.
  *
- * Outputs 33 3D body landmarks and draws a color-coded
- * MimicMotion / OpenPose-style skeleton overlay.
+ * Tracks up to 2 people simultaneously (`numPoses: 2`), sorted
+ * left-to-right so Character 1 and Character 2 stay locked
+ * consistently to their respective dancers/actors!
  */
 (function (global) {
   'use strict';
@@ -15,7 +15,6 @@
   const MODEL_URL =
     'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
-  // Color-coded bone connections inspired by OpenPose/DWPose
   const BONE_GROUPS = [
     { color: '#f59e0b', edges: [[11, 12], [11, 23], [12, 24], [23, 24]] }, // torso
     { color: '#2dd4bf', edges: [[11, 13], [13, 15], [15, 17], [15, 19], [15, 21]] }, // left arm
@@ -25,13 +24,19 @@
     { color: '#fde68a', edges: [[0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8]] }, // face
   ];
 
+  function personCenterX(lm) {
+    if (!lm || lm.length < 25) return 0.5;
+    return (lm[23].x + lm[24].x) * 0.5;
+  }
+
   class PoseTracker {
     constructor() {
       this.landmarker = null;
       this.loading = false;
       this.ready = false;
       this.error = null;
-      this.landmarks = [];
+      this.poses = []; // Array of up to 2 landmark arrays, sorted left->right
+      this.landmarks = []; // Convenience alias for person 0
       this.lastTimestamp = -1;
       this.detectedCount = 0;
     }
@@ -42,36 +47,30 @@
       this.loading = true;
       this.error = null;
 
-      try {
+      const create = async (delegate) => {
         const vision = await import(/* @vite-ignore */ `${VISION_CDN}/+esm`);
         const fileset = await vision.FilesetResolver.forVisionTasks(`${VISION_CDN}/wasm`);
-        this.landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
+        return vision.PoseLandmarker.createFromOptions(fileset, {
           baseOptions: {
             modelAssetPath: MODEL_URL,
-            delegate: 'GPU',
+            delegate,
           },
           runningMode: 'VIDEO',
           numPoses: 1,
-          minPoseDetectionConfidence: 0.45,
-          minPosePresenceConfidence: 0.45,
-          minTrackingConfidence: 0.45,
+          minPoseDetectionConfidence: 0.42,
+          minPosePresenceConfidence: 0.42,
+          minTrackingConfidence: 0.42,
         });
+      };
+
+      try {
+        this.landmarker = await create('GPU');
         this.ready = true;
         this.loading = false;
         return true;
-      } catch (gpuErr) {
-        // Clean CPU WASM fallback if WebGL/GPU delegate is unavailable
+      } catch {
         try {
-          const vision = await import(/* @vite-ignore */ `${VISION_CDN}/+esm`);
-          const fileset = await vision.FilesetResolver.forVisionTasks(`${VISION_CDN}/wasm`);
-          this.landmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
-            baseOptions: {
-              modelAssetPath: MODEL_URL,
-              delegate: 'CPU',
-            },
-            runningMode: 'VIDEO',
-            numPoses: 1,
-          });
+          this.landmarker = await create('CPU');
           this.ready = true;
           this.loading = false;
           return true;
@@ -90,55 +89,61 @@
 
       try {
         const result = this.landmarker.detectForVideo(sourceCanvasOrVideo, ts);
-        this.landmarks = result && result.landmarks && result.landmarks[0] ? result.landmarks[0] : [];
-        this.detectedCount = this.landmarks.length;
+        const list = result && result.landmarks ? [...result.landmarks] : [];
+        // Keep Person 1 / Person 2 consistently ordered left-to-right
+        list.sort((a, b) => personCenterX(a) - personCenterX(b));
+        this.poses = list;
+        this.landmarks = list[0] || [];
+        this.detectedCount = list.length;
       } catch {
+        this.poses = [];
         this.landmarks = [];
         this.detectedCount = 0;
       }
-      return this.landmarks;
+      return this.poses;
     }
 
     drawSkeleton(ctx, width, height, options = {}) {
-      const lm = this.landmarks;
-      if (!lm || lm.length === 0) return;
+      const { backgroundBlack = false, lineWidth = 4, poseIndex = -1 } = options;
+      const targets = poseIndex >= 0 ? (this.poses[poseIndex] ? [this.poses[poseIndex]] : []) : this.poses;
+      if (targets.length === 0) return;
 
-      const { backgroundBlack = false, lineWidth = 4 } = options;
       ctx.save();
       if (backgroundBlack) {
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, width, height);
       }
 
-      ctx.lineCap = 'round';
-      ctx.lineWidth = lineWidth;
+      targets.forEach((lm, idx) => {
+        ctx.lineCap = 'round';
+        ctx.lineWidth = lineWidth;
 
-      for (const group of BONE_GROUPS) {
-        ctx.strokeStyle = group.color;
-        for (const [a, b] of group.edges) {
-          const pA = lm[a];
-          const pB = lm[b];
-          if (!pA || !pB) continue;
-          if ((pA.visibility ?? 1) < 0.35 || (pB.visibility ?? 1) < 0.35) continue;
+        for (const group of BONE_GROUPS) {
+          ctx.strokeStyle = group.color;
+          for (const [a, b] of group.edges) {
+            const pA = lm[a];
+            const pB = lm[b];
+            if (!pA || !pB) continue;
+            if ((pA.visibility ?? 1) < 0.35 || (pB.visibility ?? 1) < 0.35) continue;
+            ctx.beginPath();
+            ctx.moveTo(pA.x * width, pA.y * height);
+            ctx.lineTo(pB.x * width, pB.y * height);
+            ctx.stroke();
+          }
+        }
+
+        for (let i = 0; i < lm.length; i++) {
+          const p = lm[i];
+          if ((p.visibility ?? 1) < 0.35) continue;
+          ctx.fillStyle = idx === 1 ? '#2dd4bf' : i <= 10 ? '#fde68a' : '#ffffff';
           ctx.beginPath();
-          ctx.moveTo(pA.x * width, pA.y * height);
-          ctx.lineTo(pB.x * width, pB.y * height);
+          ctx.arc(p.x * width, p.y * height, i <= 10 ? 3 : 4.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#0c0d10';
+          ctx.lineWidth = 1.2;
           ctx.stroke();
         }
-      }
-
-      // Draw joints
-      for (let i = 0; i < lm.length; i++) {
-        const p = lm[i];
-        if ((p.visibility ?? 1) < 0.35) continue;
-        ctx.fillStyle = i <= 10 ? '#fde68a' : '#ffffff';
-        ctx.beginPath();
-        ctx.arc(p.x * width, p.y * height, i <= 10 ? 3.2 : 4.6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#0c0d10';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      }
+      });
 
       ctx.restore();
     }

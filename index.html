@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kinetic — Free AI Video Generator &amp; Real-Time Motion Tracker</title>
-  <meta name="description" content="Browser-native AI video generator driven by real-time optical flow motion tracking, ROI object lock, and custom motion splines. Export WebM videos and Motion JSON free — deployable on Cloudflare Pages." />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='6' fill='%230c0d10'/%3E%3Ccircle cx='8' cy='16' r='2.4' fill='%232dd4bf'/%3E%3Ccircle cx='16' cy='8' r='2.4' fill='%23f59e0b'/%3E%3Cpath d='M9.6 14.4L14.4 9.6' stroke='%23f2f3f5' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <title>Kinetic — Character-in-Video Studio</title>
+  <meta name="description" content="Upload a base motion video, add your character reference image, choose any custom background, and animate your character to match the video's exact motion." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='6' fill='%230c0d10'/%3E%3Ccircle cx='12' cy='8' r='3' fill='%23f59e0b'/%3E%3Cpath d='M6.5 19c.8-3.4 2.8-5.2 5.5-5.2s4.7 1.8 5.5 5.2' stroke='%232dd4bf' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -13,551 +13,359 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Studio Bar -->
+    <!-- Top Bar -->
     <header class="topbar" role="banner">
       <div class="topbar-left">
         <a href="#studio" class="brand" id="brand-home" aria-label="Kinetic Studio Home">
           <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <rect x="2" y="2" width="20" height="20" rx="5" stroke="currentColor" stroke-width="1.75" />
-            <circle cx="8" cy="16" r="2.2" fill="#2dd4bf" />
-            <circle cx="16" cy="8" r="2.2" fill="#f59e0b" />
-            <path d="M9.6 14.4L14.4 9.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-            <path d="M11.6 9.2H14.8V12.4" stroke="#f59e0b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="12" cy="8.5" r="2.7" fill="#f59e0b" />
+            <path d="M7 18.2c.8-3 2.6-4.5 5-4.5s4.2 1.5 5 4.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" />
           </svg>
           <h1 class="brand-name">Kinetic</h1>
         </a>
         <span class="brand-divider" aria-hidden="true"></span>
-        <span class="brand-tag">Motion-to-Video Studio</span>
+        <span class="brand-tag">Character-in-Video Studio</span>
       </div>
 
       <nav class="view-tabs" aria-label="Primary views">
         <button type="button" class="view-tab active" data-view="studio" id="tab-studio">Studio</button>
-        <button type="button" class="view-tab" data-view="data" id="tab-data">Motion Data</button>
-        <button type="button" class="view-tab" data-view="deploy" id="tab-deploy">Deploy Free</button>
+        <button type="button" class="view-tab" data-view="gpu" id="tab-gpu">Free AI GPU</button>
       </nav>
 
       <div class="topbar-right">
-        <div class="status-readout" id="engine-status" aria-live="polite">
+        <div class="status-readout" id="status-readout" aria-live="polite">
           <span class="status-dot" id="status-dot"></span>
-          <span class="status-text" id="status-text">Free Local Engine</span>
+          <span id="status-text">Ready · Free Mode</span>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-export-json-top" title="Download tracked motion keyframes as JSON">
-          Motion JSON
-        </button>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-record-top">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg>
-          Render Clip
+        <button type="button" class="btn btn-primary btn-sm" id="btn-render-top">
+          Generate Video
         </button>
       </div>
     </header>
 
-    <!-- Main Content -->
     <main class="main-area">
-      <!-- ==================== VIEW 1: STUDIO ==================== -->
-      <section class="view-panel active" id="view-studio" aria-label="Motion tracking and video generation studio">
-        <div class="studio-grid">
+      <!-- ==================== STUDIO VIEW ==================== -->
+      <section class="view-panel active" id="view-studio" aria-label="Character video compositor studio">
+        <div class="studio-layout">
           <!-- Stage Column -->
           <div class="stage-column">
-            <!-- Source & Overlay Toolbar -->
-            <div class="stage-toolbar">
-              <div class="tool-group" role="group" aria-label="Input source">
-                <button type="button" class="seg-btn active" data-source="demo" id="src-demo">Demo</button>
-                <select id="demo-scene-select" class="compact-select" aria-label="Select demo scene">
-                  <option value="runner">Tokyo Rain</option>
-                  <option value="drone">Basalt Cliffs</option>
-                  <option value="dancer">Studio Light</option>
-                </select>
-                <button type="button" class="seg-btn" data-source="webcam" id="src-webcam">Webcam</button>
-                <label class="seg-btn file-label" for="input-video-file" id="src-video-label">
-                  Video
-                  <input type="file" id="input-video-file" accept="video/*" hidden />
-                </label>
-                <label class="seg-btn file-label" for="input-image-file" id="src-image-label">
-                  Image
-                  <input type="file" id="input-image-file" accept="image/*" hidden />
-                </label>
-              </div>
-
-              <div class="tool-group overlay-group" role="group" aria-label="Viewport overlays">
-                <button type="button" class="chip-toggle active" data-overlay="vectors" id="ov-vectors" title="Show optical flow vectors">Vectors</button>
-                <button type="button" class="chip-toggle active" data-overlay="points" id="ov-points" title="Show tracked feature points and trails">Points</button>
-                <button type="button" class="chip-toggle active" data-overlay="roi" id="ov-roi" title="Show ROI object lock box">ROI Box</button>
-                <button type="button" class="chip-toggle" data-overlay="heatmap" id="ov-heatmap" title="Show accumulated motion heatmap">Heatmap</button>
-                <button type="button" class="chip-toggle" data-overlay="pose" id="ov-pose" title="Show MediaPipe AI 33-point pose skeleton">AI Pose</button>
-                <button type="button" class="chip-toggle active" data-overlay="compare" id="ov-compare" title="Split compare raw input vs generated AI output">Compare</button>
-              </div>
-            </div>
-
-            <!-- Main Interactive Viewport -->
             <div class="viewport-frame" id="viewport-frame">
-              <canvas id="stage-canvas" width="1280" height="720" aria-label="Interactive motion tracker and AI video generation canvas"></canvas>
+              <canvas id="stage-canvas" width="1280" height="720" aria-label="Live preview of your character inside the custom background"></canvas>
 
-              <!-- Corner Viewfinder Reticles -->
-              <span class="reticle tl" aria-hidden="true"></span>
-              <span class="reticle tr" aria-hidden="true"></span>
-              <span class="reticle bl" aria-hidden="true"></span>
-              <span class="reticle br" aria-hidden="true"></span>
+              <div class="vp-pill vp-pill-left" id="vp-bg-label">TOKYO RAIN</div>
+              <div class="vp-pill vp-pill-right" id="vp-motion-label">MOTION · GENTLE IDLE</div>
 
-              <!-- Split Compare Labels -->
-              <div class="vp-label vp-label-left" id="label-raw">RAW TRACKED</div>
-              <div class="vp-label vp-label-right" id="label-gen">AI OUTPUT · <span id="label-style-name">CINEMA</span></div>
-
-              <!-- Split Divider Handle -->
-              <div class="split-handle" id="split-handle" role="slider" aria-label="Before and after comparison divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0">
-                <div class="split-grip" aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                    <path d="M9 18l-6-6 6-6M15 6l6 6-6 6"/>
-                  </svg>
-                </div>
+              <div class="motion-pip" id="motion-pip" hidden>
+                <canvas id="pip-canvas" width="240" height="135"></canvas>
+                <span class="pip-label">BASE VIDEO</span>
               </div>
 
-              <!-- Interaction Mode Hint -->
-              <div class="vp-hint" id="vp-hint">Drag on frame to lock ROI target</div>
+              <div class="vp-hint" id="vp-hint">Drag character to reposition</div>
 
-              <!-- Recording Badge -->
               <div class="rec-badge" id="rec-badge" hidden>
                 <span class="rec-dot"></span>
                 <span id="rec-badge-text">RENDERING 0%</span>
               </div>
 
-              <!-- Non-blocking Toast / Notice inside Viewport -->
               <div class="vp-toast" id="vp-toast" role="status" aria-live="polite" hidden></div>
             </div>
 
-            <!-- Transport & Motion Timeline Bar -->
+            <!-- Compact Transport Bar -->
             <div class="transport-bar">
-              <div class="transport-controls">
-                <button type="button" class="icon-btn" id="btn-step-back" title="Step back" aria-label="Step back">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+              <div class="transport-left">
+                <button type="button" class="icon-btn icon-btn-primary" id="btn-play-pause" aria-label="Play or pause preview" title="Play / Pause">
+                  <svg id="icon-pause" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+                  <svg id="icon-play" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M8 5v14l11-7z"/></svg>
                 </button>
-                <button type="button" class="icon-btn icon-btn-primary" id="btn-play-pause" title="Play or pause" aria-label="Play or pause">
-                  <svg id="icon-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
-                  <svg id="icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M8 5v14l11-7z"/></svg>
-                </button>
-                <button type="button" class="icon-btn" id="btn-step-fwd" title="Step forward" aria-label="Step forward">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
-                </button>
-                <button type="button" class="icon-btn" id="btn-reset-track" title="Clear ROI lock and motion path" aria-label="Reset tracking">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                <button type="button" class="icon-btn" id="btn-reset-pos" title="Center character" aria-label="Center character">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
                 </button>
                 <div class="timecode mono" id="timecode">00:00:00:00</div>
               </div>
 
-              <div class="timeline-track-wrap" id="timeline-wrap" title="Motion energy timeline (click to inspect)">
-                <canvas id="timeline-canvas" width="640" height="44" aria-label="Motion energy waveform"></canvas>
-                <div class="timeline-playhead" id="timeline-playhead"></div>
-              </div>
-
-              <div class="telemetry-mini mono">
-                <div class="tel-pill">
-                  <span class="tel-k">FPS</span>
-                  <span class="tel-v" id="stat-fps">0</span>
-                </div>
-                <div class="tel-pill">
-                  <span class="tel-k">PTS</span>
-                  <span class="tel-v" id="stat-pts">0</span>
-                </div>
-                <div class="tel-pill">
-                  <span class="tel-k">VEC</span>
-                  <span class="tel-v accent-teal" id="stat-vec">0.0</span>
-                </div>
+              <div class="transport-right">
+                <button type="button" class="chip-btn active" id="btn-toggle-pip" title="Show or hide base video preview">Video PiP</button>
+                <button type="button" class="chip-btn" id="btn-toggle-pose" title="Toggle MediaPipe AI pose skeleton on base video">AI Pose</button>
+                <button type="button" class="chip-btn" id="btn-save-ref" title="Download composited character + background frame as PNG">Save Frame</button>
               </div>
             </div>
 
-            <!-- Generated Takes Filmstrip -->
-            <section class="takes-strip" aria-label="Generated video takes">
-              <div class="takes-header">
-                <h2 class="section-label">Generated Takes <span class="count-tag mono" id="takes-count">0</span></h2>
-                <div class="takes-actions">
-                  <span class="takes-hint" id="takes-hint">Rendered WebM clips appear here for instant replay &amp; download</span>
-                </div>
+            <!-- Generated Videos Strip -->
+            <section class="takes-strip" aria-label="Generated videos">
+              <div class="takes-head">
+                <h2 class="section-label">Your Videos <span class="count-tag mono" id="takes-count">0</span></h2>
+                <span class="takes-sub">Click any take to replay or download</span>
               </div>
               <div class="takes-row" id="takes-row">
                 <div class="takes-empty" id="takes-empty">
-                  Click <strong>Generate AI Video</strong> to capture motion vectors and render a playable <code>.webm</code> clip — 100% free in your browser.
+                  Upload a <strong>Base Video</strong>, add your <strong>Character Photo</strong>, pick or describe a <strong>Background</strong>, and hit <strong>Generate Video</strong>.
                 </div>
               </div>
             </section>
           </div>
 
-          <!-- Right Inspector Rail -->
-          <aside class="inspector-rail" aria-label="Motion tracker and AI video generator controls">
-            <!-- Motion Tracker Section -->
-            <section class="rail-section">
-              <div class="rail-head">
-                <h2 class="section-label">Motion Tracker</h2>
-                <span class="mode-badge mono" id="tracker-mode-badge">OPTICAL FLOW</span>
+          <!-- Right 3-Step Builder Rail -->
+          <aside class="builder-rail" aria-label="Base video, character, and background controls">
+            <!-- STEP 1: BASE / MOTION VIDEO -->
+            <section class="step-section">
+              <div class="step-head">
+                <h2 class="step-title"><span class="step-num">1</span> Base / Motion Video</h2>
               </div>
 
-              <div class="mode-tabs" role="radiogroup" aria-label="Tracking algorithm mode">
-                <button type="button" class="mode-btn active" data-mode="flow" id="mode-flow">Flow</button>
-                <button type="button" class="mode-btn" data-mode="pose" id="mode-pose">Pose</button>
-                <button type="button" class="mode-btn" data-mode="roi" id="mode-roi">ROI</button>
-                <button type="button" class="mode-btn" data-mode="diff" id="mode-diff">Diff</button>
-                <button type="button" class="mode-btn" data-mode="path" id="mode-path">Path</button>
+              <div class="seg-tabs" role="tablist" aria-label="Base motion video source">
+                <label class="seg-tab file-tab" for="input-motion-video" id="mot-video-label">
+                  Upload Video
+                  <input type="file" id="input-motion-video" accept="video/*" hidden />
+                </label>
+                <button type="button" class="seg-tab" data-motion="webcam" id="mot-webcam">Webcam</button>
+                <button type="button" class="seg-tab active" data-motion="idle" id="mot-idle">Idle Demo</button>
               </div>
 
-              <div class="control-row">
-                <div class="control-label">
-                  <label for="slider-sensitivity">Sensitivity</label>
-                  <span class="mono val" id="val-sensitivity">58%</span>
-                </div>
-                <input type="range" id="slider-sensitivity" min="10" max="100" value="58" />
-              </div>
+              <p class="tiny-note" id="motion-file-note">Upload a video whose movement your character should copy.</p>
 
               <div class="control-row">
                 <div class="control-label">
-                  <label for="slider-density">Track Density</label>
-                  <span class="mono val" id="val-density">14×8</span>
+                  <label for="slider-motion">Motion Follow</label>
+                  <span class="mono val" id="val-motion">82%</span>
                 </div>
-                <input type="range" id="slider-density" min="1" max="4" value="2" />
+                <input type="range" id="slider-motion" min="0" max="100" value="82" />
+              </div>
+            </section>
+
+            <!-- STEP 2: CHARACTER REFERENCE (1 character) -->
+            <section class="step-section">
+              <div class="step-head">
+                <h2 class="step-title"><span class="step-num">2</span> Character Reference</h2>
+                <span class="cutout-tag mono" id="cutout-tag">AUTO CUTOUT</span>
               </div>
 
-              <div class="control-row-split">
-                <div class="control-row">
-                  <div class="control-label">
-                    <label for="slider-smoothing">Smoothing</label>
-                    <span class="mono val" id="val-smoothing">65%</span>
-                  </div>
-                  <input type="range" id="slider-smoothing" min="0" max="92" value="65" />
+              <div class="char-card">
+                <div class="char-preview" id="char-preview">
+                  <img id="char-thumb-img" src="assets/demo_character.jpg" alt="Current character reference image" />
                 </div>
-                <div class="control-row">
-                  <div class="control-label">
-                    <label for="slider-trail">Trail Len</label>
-                    <span class="mono val" id="val-trail">18f</span>
-                  </div>
-                  <input type="range" id="slider-trail" min="4" max="36" value="18" />
+                <div class="char-actions">
+                  <label class="btn btn-secondary btn-sm" for="input-char-file" style="width:100%;cursor:pointer">
+                    Upload Character Photo
+                    <input type="file" id="input-char-file" accept="image/*" hidden />
+                  </label>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-ai-cutout" style="width:100%" title="Use MediaPipe AI to cut out any real-world photo background">
+                    Smart AI Cutout
+                  </button>
+                  <label class="toggle-inline">
+                    <input type="checkbox" id="chk-remove-bg" checked />
+                    <span>Auto remove background</span>
+                  </label>
                 </div>
               </div>
 
-              <!-- Live Telemetry Bars -->
-              <div class="telemetry-grid">
-                <div class="meter">
-                  <div class="meter-head"><span>PAN X</span><span class="mono" id="tel-panx">0.0</span></div>
-                  <div class="meter-track bipolar"><div class="meter-fill" id="bar-panx"></div></div>
+              <div class="slider-pair">
+                <div class="control-row">
+                  <div class="control-label">
+                    <label for="slider-char-scale">Character Size</label>
+                    <span class="mono val" id="val-char-scale">82%</span>
+                  </div>
+                  <input type="range" id="slider-char-scale" min="35" max="115" value="82" />
                 </div>
-                <div class="meter">
-                  <div class="meter-head"><span>TILT Y</span><span class="mono" id="tel-tilty">0.0</span></div>
-                  <div class="meter-track bipolar"><div class="meter-fill" id="bar-tilty"></div></div>
-                </div>
-                <div class="meter">
-                  <div class="meter-head"><span>ENERGY</span><span class="mono" id="tel-energy">0%</span></div>
-                  <div class="meter-track"><div class="meter-fill amber" id="bar-energy"></div></div>
-                </div>
-                <div class="meter">
-                  <div class="meter-head"><span>ZOOM</span><span class="mono" id="tel-zoom">0.0</span></div>
-                  <div class="meter-track bipolar"><div class="meter-fill" id="bar-zoom"></div></div>
+                <div class="control-row">
+                  <div class="control-label">
+                    <label for="slider-edge">Cutout Edge</label>
+                    <span class="mono val" id="val-edge">40</span>
+                  </div>
+                  <input type="range" id="slider-edge" min="10" max="90" value="40" />
                 </div>
               </div>
             </section>
 
-            <!-- AI Video Generator Section -->
-            <section class="rail-section">
-              <div class="rail-head">
-                <h2 class="section-label">AI Video Generator</h2>
-                <button type="button" class="text-btn" id="btn-clear-prompt" title="Reset prompt">Reset</button>
+            <!-- STEP 3: BACKGROUND -->
+            <section class="step-section">
+              <div class="step-head">
+                <h2 class="step-title"><span class="step-num">3</span> Background</h2>
               </div>
 
-              <div class="field-block">
-                <label class="field-label" for="prompt-input">Scene &amp; Atmosphere Prompt</label>
-                <textarea id="prompt-input" rows="3" placeholder="Describe lighting, weather, mood, and style...">Rain-soaked cyberpunk alley at dusk, warm amber reflections, drifting mist, dramatic camera momentum</textarea>
+              <div class="seg-tabs seg-tabs-4" role="tablist" aria-label="Background source">
+                <button type="button" class="seg-tab" data-bgmode="base_video" id="bgtab-base">Base</button>
+                <button type="button" class="seg-tab active" data-bgmode="preset" id="bgtab-preset">Scenes</button>
+                <button type="button" class="seg-tab" data-bgmode="prompt" id="bgtab-prompt">Prompt</button>
+                <button type="button" class="seg-tab" data-bgmode="upload" id="bgtab-upload">Upload</button>
+              </div>
+
+              <!-- Base Video Background -->
+              <div class="bg-pane" id="bgpane-base_video" hidden>
+                <p class="tiny-note" id="base-bg-note">Uses your uploaded <strong>Base Video</strong> as the background. Upload one in Step 1 above.</p>
+              </div>
+
+              <!-- Preset Scenes -->
+              <div class="bg-pane" id="bgpane-preset">
+                <div class="preset-grid">
+                  <button type="button" class="preset-card active" data-preset="tokyo" id="preset-tokyo">
+                    <img src="assets/scene_runner.jpg" alt="Tokyo Rain street" />
+                    <span>Tokyo Rain</span>
+                  </button>
+                  <button type="button" class="preset-card" data-preset="cliffs" id="preset-cliffs">
+                    <img src="assets/scene_drone.jpg" alt="Basalt Cliffs ocean" />
+                    <span>Basalt Cliffs</span>
+                  </button>
+                  <button type="button" class="preset-card" data-preset="studio" id="preset-studio">
+                    <img src="assets/scene_dancer.jpg" alt="Warm Studio spotlight" />
+                    <span>Studio Light</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Prompt Background -->
+              <div class="bg-pane" id="bgpane-prompt" hidden>
+                <textarea id="bg-prompt-input" rows="2" placeholder="Describe any background scene...">Rainy neon Tokyo street at night, warm amber reflections</textarea>
                 <div class="prompt-chips">
-                  <button type="button" class="prompt-chip" data-prompt="Rain-soaked cyberpunk alley at dusk, warm amber reflections, drifting mist, cinematic lens flare">Rain Night</button>
-                  <button type="button" class="prompt-chip" data-prompt="Golden hour coastal storm, flying embers, sweeping anamorphic film grain, dramatic clouds">Golden Storm</button>
-                  <button type="button" class="prompt-chip" data-prompt="High-speed anime action frame, glowing electric sparks, crisp ink outlines, wind streaks">Anime Sparks</button>
-                  <button type="button" class="prompt-chip" data-prompt="Arctic snowdrift aurora, teal volumetric scan light, frozen particles floating in slow motion">Arctic Holo</button>
+                  <button type="button" class="prompt-chip" data-bgprompt="Sunny tropical beach at golden hour, ocean waves">Beach</button>
+                  <button type="button" class="prompt-chip" data-bgprompt="Mars canyon sunset, dusty glowing embers">Mars</button>
+                  <button type="button" class="prompt-chip" data-bgprompt="Snowy mountain aurora night, falling snow">Snow</button>
+                  <button type="button" class="prompt-chip" data-bgprompt="Misty emerald forest clearing, morning light">Forest</button>
+                  <button type="button" class="prompt-chip" data-bgprompt="Clean minimal white photography studio">White Studio</button>
                 </div>
+                <p class="tiny-note">Free mode previews atmospheric mood live; <strong>Full AI (Colab)</strong> generates a real photorealistic background.</p>
               </div>
 
-              <div class="field-block">
-                <span class="field-label">Visual Style</span>
-                <div class="style-grid" role="radiogroup" aria-label="AI video style">
-                  <button type="button" class="style-btn active" data-style="cinema" id="st-cinema">Cinema</button>
-                  <button type="button" class="style-btn" data-style="anime" id="st-anime">Anime</button>
-                  <button type="button" class="style-btn" data-style="neon" id="st-neon">Neon</button>
-                  <button type="button" class="style-btn" data-style="ink" id="st-ink">Ink</button>
-                  <button type="button" class="style-btn" data-style="thermal" id="st-thermal">Thermal</button>
-                  <button type="button" class="style-btn" data-style="depth" id="st-depth">Depth</button>
-                  <button type="button" class="style-btn" data-style="holo" id="st-holo">Holo</button>
-                  <button type="button" class="style-btn" data-style="oil" id="st-oil">Oil</button>
+              <!-- Uploaded Background -->
+              <div class="bg-pane" id="bgpane-upload" hidden>
+                <div class="upload-pair">
+                  <label class="btn btn-secondary btn-sm" for="input-bg-image" style="cursor:pointer">
+                    BG Photo
+                    <input type="file" id="input-bg-image" accept="image/*" hidden />
+                  </label>
+                  <label class="btn btn-secondary btn-sm" for="input-bg-video" style="cursor:pointer">
+                    BG Video
+                    <input type="file" id="input-bg-video" accept="video/*" hidden />
+                  </label>
                 </div>
+                <p class="tiny-note" id="bg-upload-status">Upload any photo or looping video as your background.</p>
               </div>
 
-              <div class="control-row">
-                <div class="control-label">
-                  <label for="slider-influence">Motion Influence</label>
-                  <span class="mono val" id="val-influence">80%</span>
-                </div>
-                <input type="range" id="slider-influence" min="0" max="100" value="80" />
-              </div>
-
-              <div class="control-row-split">
-                <div class="field-block compact">
-                  <label class="field-label" for="select-duration">Duration</label>
-                  <select id="select-duration" class="studio-select">
-                    <option value="3">3 sec</option>
-                    <option value="5" selected>5 sec</option>
-                    <option value="8">8 sec</option>
-                  </select>
-                </div>
-                <div class="field-block compact">
-                  <label class="field-label" for="select-res">Resolution</label>
-                  <select id="select-res" class="studio-select">
-                    <option value="960x540">540p fast</option>
-                    <option value="1280x720" selected>720p HD</option>
-                    <option value="1920x1080">1080p HQ</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="field-block">
-                <label class="field-label" for="select-provider">Generation Engine</label>
-                <select id="select-provider" class="studio-select">
-                  <option value="mimicmotion">Tencent MimicMotion (Free Colab / GPU)</option>
-                  <option value="local" selected>Browser Synth (100% Free · Instant)</option>
-                  <option value="workers-ai">Cloudflare Workers AI (/api/generate)</option>
-                  <option value="custom">Custom Endpoint (HF Space / ComfyUI)</option>
-                </select>
-              </div>
-
-              <div class="mimic-panel" id="mimicmotion-panel" hidden>
-                <div class="mimic-ref-row">
-                  <div class="mimic-ref-thumb" id="mimic-ref-thumb">No ref<br />photo</div>
-                  <div class="mimic-ref-actions">
-                    <span class="field-label" style="font-size:11.5px;color:var(--text-primary)">Character Reference Image</span>
-                    <label class="btn btn-secondary btn-sm" for="input-mimic-ref" style="width:fit-content;cursor:pointer">
-                      Upload Photo
-                      <input type="file" id="input-mimic-ref" accept="image/*" hidden />
-                    </label>
-                    <span class="field-hint">Motion comes from your loaded Video or Webcam.</span>
+              <div class="slider-pair">
+                <div class="control-row">
+                  <div class="control-label">
+                    <label for="slider-lighting">Lighting Blend</label>
+                    <span class="mono val" id="val-lighting">36%</span>
                   </div>
+                  <input type="range" id="slider-lighting" min="0" max="100" value="36" />
                 </div>
-
-                <div class="field-block compact">
-                  <label class="field-label" for="mimic-url-input">Free Colab / GPU Tunnel URL</label>
-                  <div class="url-test-row">
-                    <input type="url" id="mimic-url-input" class="studio-input mono" placeholder="https://xxx.trycloudflare.com" />
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-mimic-test">Test</button>
+                <div class="control-row">
+                  <div class="control-label">
+                    <label for="slider-shadow">Floor Shadow</label>
+                    <span class="mono val" id="val-shadow">52%</span>
                   </div>
-                  <div class="mimic-status" id="mimic-status">Use mimicmotion_colab.ipynb for free T4 URL</div>
-                  <a href="https://colab.research.google.com/github/MATTEDARKNESS/kinetic-studio/blob/main/mimicmotion-backend/mimicmotion_colab.ipynb" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="margin-top:4px;width:100%">
-                    Open MimicMotion in Google Colab ↗
-                  </a>
+                  <input type="range" id="slider-shadow" min="0" max="100" value="52" />
                 </div>
+              </div>
+            </section>
 
+            <!-- STEP 4: GENERATE -->
+            <section class="step-section generate-section">
+              <div class="engine-switch" role="radiogroup" aria-label="Generation engine">
+                <button type="button" class="eng-btn active" data-engine="local" id="eng-local">Instant Free</button>
+                <button type="button" class="eng-btn" data-engine="mimic" id="eng-mimic">Full AI (Colab)</button>
+              </div>
+
+              <div class="colab-box" id="colab-box" hidden>
+                <div class="url-test-row">
+                  <input type="url" id="mimic-url-input" class="studio-input mono" placeholder="https://xxx.trycloudflare.com" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-mimic-test">Test</button>
+                </div>
+                <div class="mimic-status" id="mimic-status">Runs rembg + AI background + Tencent MimicMotion</div>
+                <a href="https://colab.research.google.com/github/MATTEDARKNESS/kinetic-studio/blob/main/mimicmotion-backend/mimicmotion_colab.ipynb" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="width:100%">
+                  Open Free Colab T4 Notebook ↗
+                </a>
                 <div class="triple-row">
-                  <div class="field-block compact">
-                    <label class="field-label" for="mimic-frames">Frames</label>
+                  <div class="control-row">
+                    <label class="mini-lbl" for="mimic-frames">Frames</label>
                     <select id="mimic-frames" class="studio-select">
                       <option value="16" selected>16 (T4)</option>
                       <option value="24">24</option>
                       <option value="32">32</option>
                       <option value="48">48</option>
-                      <option value="72">72 (HQ)</option>
+                      <option value="72">72</option>
                     </select>
                   </div>
-                  <div class="field-block compact">
-                    <label class="field-label" for="mimic-steps">Steps</label>
+                  <div class="control-row">
+                    <label class="mini-lbl" for="mimic-steps">Steps</label>
                     <select id="mimic-steps" class="studio-select">
                       <option value="15">15 fast</option>
                       <option value="20" selected>20 bal</option>
                       <option value="25">25 HQ</option>
                     </select>
                   </div>
-                  <div class="field-block compact">
-                    <label class="field-label" for="mimic-seed">Seed</label>
+                  <div class="control-row">
+                    <label class="mini-lbl" for="mimic-seed">Seed</label>
                     <input type="number" id="mimic-seed" class="studio-input mono" value="42" min="0" />
                   </div>
                 </div>
-
-                <p class="field-hint">Weights by Tencent (non-commercial research/education use, SVD 1.1 base).</p>
               </div>
 
-              <div class="field-block" id="custom-endpoint-wrap" hidden>
-                <label class="field-label" for="custom-endpoint-input">Endpoint URL</label>
-                <input type="url" id="custom-endpoint-input" class="studio-input mono" placeholder="https://your-endpoint.example/generate" />
-                <p class="field-hint">Sends prompt, keyframe PNG, and tracked motion vectors as JSON.</p>
+              <div class="duration-row" id="local-dur-row">
+                <span class="control-label">Clip Length</span>
+                <select id="select-duration" class="studio-select" style="width:104px">
+                  <option value="3">3 sec</option>
+                  <option value="5" selected>5 sec</option>
+                  <option value="8">8 sec</option>
+                </select>
               </div>
 
-              <div class="field-block" id="workers-ai-note" hidden>
-                <p class="field-hint">Calls the included <code>/api/generate</code> Cloudflare Pages Function (10,000 free Neurons/day for keyframe stylization), then drives motion locally.</p>
+              <button type="button" class="btn btn-primary btn-generate" id="btn-generate">
+                <span id="btn-generate-label">Generate Video</span>
+              </button>
+              <div class="gen-progress" id="gen-progress" hidden>
+                <div class="gen-progress-fill" id="gen-progress-fill"></div>
               </div>
-
-              <div class="generate-wrap">
-                <button type="button" class="btn btn-primary btn-generate" id="btn-generate">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polygon points="5 3 19 12 5 21 5 3"></polygon>
-                  </svg>
-                  <span id="btn-generate-label">Generate AI Video</span>
-                </button>
-                <div class="gen-progress" id="gen-progress" hidden>
-                  <div class="gen-progress-fill" id="gen-progress-fill"></div>
-                </div>
-                <p class="gen-meta" id="gen-meta">Zero API cost · Renders real WebM video locally</p>
-              </div>
+              <p class="tiny-note centered" id="gen-hint">Renders real playable WebM right in your browser ($0)</p>
             </section>
           </aside>
         </div>
       </section>
 
-      <!-- ==================== VIEW 2: MOTION DATA ==================== -->
-      <section class="view-panel" id="view-data" aria-label="Tracked motion data and JSON exporter">
+      <!-- ==================== FREE AI GPU VIEW ==================== -->
+      <section class="view-panel" id="view-gpu" aria-label="Full AI video setup with Tencent MimicMotion">
         <div class="page-container">
           <div class="page-head">
             <div>
-              <h2 class="page-title">Motion Data &amp; ControlNet Payload</h2>
-              <p class="page-sub">Export captured optical flow vectors, ROI bounding boxes, and hand-drawn camera splines for Blender, After Effects, ComfyUI, or external video APIs.</p>
+              <h2 class="page-title">Full AI Video Pipeline (100% Free)</h2>
+              <p class="page-sub">For true full-body limb animation matching your base video’s exact motion, connect the free Google Colab T4 notebook powered by <strong>rembg</strong>, <strong>SDXL-Turbo</strong>, and <strong>Tencent/MimicMotion</strong>.</p>
             </div>
-            <div class="page-actions">
-              <button type="button" class="btn btn-secondary" id="btn-clear-history">Clear Buffer</button>
-              <button type="button" class="btn btn-secondary" id="btn-export-csv">Export CSV</button>
-              <button type="button" class="btn btn-secondary" id="btn-copy-json">Copy JSON</button>
-              <button type="button" class="btn btn-primary" id="btn-download-json">Download JSON</button>
-            </div>
+            <a href="https://colab.research.google.com/github/MATTEDARKNESS/kinetic-studio/blob/main/mimicmotion-backend/mimicmotion_colab.ipynb" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
+              Open in Google Colab ↗
+            </a>
           </div>
 
-          <div class="kpi-strip">
-            <div class="kpi-item">
-              <span class="kpi-label">Captured Frames</span>
-              <span class="kpi-value mono" id="kpi-frames">0</span>
+          <div class="pipeline-strip">
+            <div class="pipe-step">
+              <span class="pipe-k mono">STEP 1</span>
+              <strong>Base Motion Video</strong>
+              <p>Extracts body pose &amp; movement from your uploaded reference video or webcam.</p>
             </div>
-            <div class="kpi-item">
-              <span class="kpi-label">Peak Energy</span>
-              <span class="kpi-value mono amber" id="kpi-peak">0%</span>
+            <div class="pipe-step">
+              <span class="pipe-k mono">STEP 2</span>
+              <strong>Character Cutout</strong>
+              <p>Removes the old background behind your reference photo automatically using <code>rembg</code>.</p>
             </div>
-            <div class="kpi-item">
-              <span class="kpi-label">Mean Flow Speed</span>
-              <span class="kpi-value mono teal" id="kpi-speed">0.0 px/f</span>
+            <div class="pipe-step">
+              <span class="pipe-k mono">STEP 3</span>
+              <strong>New Background</strong>
+              <p>Uses the base video frame, your uploaded photo, or an AI-generated scene from your prompt.</p>
             </div>
-            <div class="kpi-item">
-              <span class="kpi-label">Custom Path Nodes</span>
-              <span class="kpi-value mono" id="kpi-path">0</span>
-            </div>
-          </div>
-
-          <div class="panel-surface">
-            <div class="panel-surface-head">
-              <h3>Live Motion Curve</h3>
-              <div class="legend">
-                <span class="leg"><i class="dot amber"></i>Energy</span>
-                <span class="leg"><i class="dot teal"></i>Pan X</span>
-                <span class="leg"><i class="dot silver"></i>Tilt Y</span>
-              </div>
-            </div>
-            <canvas id="chart-canvas" width="1100" height="220" aria-label="Motion energy, pan, and tilt telemetry graph"></canvas>
-          </div>
-
-          <div class="panel-surface">
-            <div class="panel-surface-head">
-              <h3>JSON Payload Preview</h3>
-              <span class="mono muted" id="json-size">0 KB</span>
-            </div>
-            <pre class="code-viewer mono" id="json-preview">{}</pre>
-          </div>
-        </div>
-      </section>
-
-      <!-- ==================== VIEW 3: DEPLOY FREE ==================== -->
-      <section class="view-panel" id="view-deploy" aria-label="Free Cloudflare Pages deployment guide">
-        <div class="page-container">
-          <div class="page-head">
-            <div>
-              <h2 class="page-title">Host Free on Cloudflare Pages</h2>
-              <p class="page-sub">Kinetic is built as a zero-bundler static site with an optional Cloudflare Pages Function — $0/month hosting with global CDN bandwidth.</p>
-            </div>
-            <a href="https://pages.cloudflare.com/" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Open Cloudflare Pages</a>
-          </div>
-
-          <div class="deploy-grid">
-            <article class="panel-surface">
-              <h3>Option A · Drag &amp; Drop (Fastest)</h3>
-              <ol class="step-list">
-                <li>Log in to the free <strong>Cloudflare Dashboard</strong> → <em>Workers &amp; Pages</em> → <em>Create</em> → <em>Pages</em>.</li>
-                <li>Choose <strong>Upload assets</strong> and name your project (e.g. <code>kinetic-studio</code>).</li>
-                <li>Upload the contents of the <code>kinetic-studio/</code> folder (no build command needed).</li>
-                <li>Your live HTTPS URL (<code>*.pages.dev</code>) is ready in under 30 seconds.</li>
-              </ol>
-            </article>
-
-            <article class="panel-surface">
-              <h3>Option B · Wrangler CLI Deploy</h3>
-              <p class="deploy-copy">Deploy straight from your terminal, including the optional <code>/api/generate</code> Pages Function:</p>
-              <div class="cmd-block">
-                <code class="mono" id="cmd-wrangler">npx wrangler pages deploy ./kinetic-studio --project-name=kinetic-studio</code>
-                <button type="button" class="copy-chip" data-copy="npx wrangler pages deploy ./kinetic-studio --project-name=kinetic-studio">Copy</button>
-              </div>
-              <p class="deploy-copy">To enable optional free daily <strong>Workers AI</strong> keyframe generation, add an <code>AI</code> binding in <em>Settings → Bindings → Workers AI</em> (named <code>AI</code>) or uncomment it in <code>wrangler.toml</code>.</p>
-            </article>
-          </div>
-
-          <div class="panel-surface">
-            <h3>What’s Truly Free vs. Paid GPU APIs</h3>
-            <div class="table-wrap">
-              <table class="spec-table">
-                <thead>
-                  <tr>
-                    <th>Capability</th>
-                    <th>Where It Runs</th>
-                    <th>Cost</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>Static site hosting, SSL &amp; global CDN</td>
-                    <td>Cloudflare Pages</td>
-                    <td><strong class="teal">$0 / forever</strong> (unlimited bandwidth)</td>
-                  </tr>
-                  <tr>
-                    <td>Optical flow, ROI lock, heatmap &amp; spline tracker</td>
-                    <td>User’s browser (Canvas CPU)</td>
-                    <td><strong class="teal">$0 / forever</strong> (no data leaves device)</td>
-                  </tr>
-                  <tr>
-                    <td>8 motion-reactive video styles + WebM export</td>
-                    <td>User’s browser (<code>MediaRecorder</code>)</td>
-                    <td><strong class="teal">$0 / forever</strong></td>
-                  </tr>
-                  <tr>
-                    <td>Optional AI keyframe stylization</td>
-                    <td>Cloudflare Workers AI (<code>/api/generate</code>)</td>
-                    <td><strong class="amber">Free daily tier</strong> (10,000 Neurons/day)</td>
-                  </tr>
-                  <tr>
-                    <td>Heavy diffusion video models (Veo, Kling, Runway)</td>
-                    <td>External GPU endpoint (Custom URL slot)</td>
-                    <td><span class="muted">Optional BYO key / self-hosted ComfyUI</span></td>
-                  </tr>
-                </tbody>
-              </table>
+            <div class="pipe-step">
+              <span class="pipe-k mono">STEP 4</span>
+              <strong>Animate Motion</strong>
+              <p><strong>Tencent MimicMotion</strong> animates your character to copy the base video and returns an MP4.</p>
             </div>
           </div>
 
           <div class="panel-surface">
-            <h3>Option C · Connect Tencent MimicMotion (Free Colab T4 GPU)</h3>
+            <h3>How to Connect in 3 Taps</h3>
             <ol class="step-list">
-              <li><a href="https://colab.research.google.com/github/MATTEDARKNESS/kinetic-studio/blob/main/mimicmotion-backend/mimicmotion_colab.ipynb" target="_blank" rel="noopener noreferrer" style="color:var(--amber)">Open <code>mimicmotion_colab.ipynb</code> in Google Colab ↗</a> (free tier).</li>
-              <li>Switch runtime to <strong>T4 GPU</strong> (<em>Runtime → Change runtime type → T4 GPU</em>) and run all cells.</li>
-              <li>Copy the free <code>https://*.trycloudflare.com</code> URL printed at the bottom of the notebook.</li>
-              <li>In Kinetic’s <strong>Studio</strong> tab, switch <em>Generation Engine</em> to <strong>Tencent MimicMotion</strong>, paste the URL, click <strong>Test</strong>, upload a reference photo + motion video, and click <strong>Generate AI Video</strong>.</li>
+              <li>Tap <strong>Open in Google Colab ↗</strong> above.</li>
+              <li>In Colab, select <strong>Runtime → Change runtime type → T4 GPU</strong>, then tap <strong>Run all</strong>.</li>
+              <li>Copy the <code>https://*.trycloudflare.com</code> link printed at the bottom, return to <strong>Studio → Full AI (Colab)</strong>, paste the URL, tap <strong>Test</strong>, and hit <strong>Generate Video</strong>.</li>
             </ol>
-          </div>
-
-          <div class="panel-surface">
-            <h3>Included Cloudflare &amp; MimicMotion Files</h3>
-            <div class="file-pills mono">
-              <span>index.html</span>
-              <span>styles.css</span>
-              <span>js/tracker.js</span>
-              <span>js/pose.js</span>
-              <span>js/scenes.js</span>
-              <span>js/generator.js</span>
-              <span>js/app.js</span>
-              <span>functions/api/generate.js</span>
-              <span>mimicmotion-backend/server.py</span>
-              <span>mimicmotion-backend/mimicmotion_colab.ipynb</span>
-              <span>wrangler.toml</span>
-              <span>_headers</span>
-            </div>
+            <p class="tiny-note">Note: Tencent/MimicMotion weights are licensed for academic, research, and education (non-commercial) use only.</p>
           </div>
         </div>
       </section>
@@ -569,8 +377,8 @@
     <div class="modal-box">
       <div class="modal-head">
         <div>
-          <h3 id="take-modal-title">Generated Take</h3>
-          <p class="mono muted" id="take-modal-meta">0s · 1280×720 · WebM</p>
+          <h3 id="take-modal-title">Generated Video</h3>
+          <p class="mono muted" id="take-modal-meta">5s · 1280×720</p>
         </div>
         <button type="button" class="icon-btn" id="btn-close-modal" aria-label="Close preview">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
@@ -583,7 +391,7 @@
         <span class="modal-prompt muted" id="take-modal-prompt"></span>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" id="btn-modal-delete">Delete</button>
-          <a class="btn btn-primary" id="btn-modal-download" download="kinetic-take.webm">Download WebM</a>
+          <a class="btn btn-primary" id="btn-modal-download" download="kinetic-video.webm">Download Video</a>
         </div>
       </div>
     </div>
@@ -591,8 +399,7 @@
 
   <script src="js/tracker.js"></script>
   <script src="js/pose.js"></script>
-  <script src="js/scenes.js"></script>
-  <script src="js/generator.js"></script>
+  <script src="js/compositor.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
