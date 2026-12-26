@@ -1,0 +1,9 @@
+.git
+.gitignore
+.assetsignore
+.wrangler
+wrangler.toml
+README.md
+functions
+mimicmotion-backend
+node_modules
