@@ -2,15 +2,17 @@
  * Kinetic Character-in-Video Studio Controller (Single Character)
  * ----------------------------------------------------------------
  * 1. Base / Motion Video (Upload video / Webcam / Idle demo)
- * 2. Character Reference (1 character, auto/AI cutout, size & edge)
+ * 2. Character Reference (1 character, 1–3 reference images, auto/AI cutout)
  * 3. Custom Background (Base Video / Scenes / Prompt / Upload photo or video)
- * 4. Generate Video (Instant Free WebM OR Full AI MimicMotion on Colab T4)
+ * 4. Generate Video (Instant Free WebM OR Full AI Wan 2.1 VACE 1.3B on Colab T4)
  */
 (function () {
   'use strict';
 
   const W = 1280;
   const H = 720;
+  const MAX_CHAR_REFS = 3;
+  const WAN_URL_KEY = 'kinetic.wanUrl';
   const $ = (id) => document.getElementById(id);
 
   const stageCanvas = $('stage-canvas');
@@ -37,16 +39,18 @@
     motionStream: null,
     motionVideoUrl: null,
     motionVideoFile: null,
+    characterRefs: [], // 1–3 uploaded refs: { file, url, name }
     bgRawFile: null,
     showPip: true,
     showPose: false,
-    engine: 'local', // local | mimic
+    engine: 'local', // local | wan
     draggingChar: false,
     dragOffsetX: 0,
     dragOffsetY: 0,
     takes: [],
     activeModalTakeId: null,
     toastTimer: null,
+    wanPolling: false,
   };
 
   // Preload demo character (pure green studio portrait cuts out cleanly with zero halo!)
@@ -56,11 +60,12 @@
     compositor.setCharacterImage(0, demoCharImg, null);
     updateCutoutBadge();
     refreshCharThumb();
+    renderCharRefStrip();
   };
 
   try {
-    const savedUrl = localStorage.getItem('kinetic.mimicUrl');
-    if (savedUrl) $('mimic-url-input').value = savedUrl;
+    const savedUrl = localStorage.getItem(WAN_URL_KEY);
+    if (savedUrl) $('wan-url-input').value = savedUrl;
   } catch {}
 
   function showToast(msg, ms = 2800) {
@@ -170,22 +175,121 @@
     $('val-motion').textContent = `${e.target.value}%`;
   });
 
-  // -------------------- Step 2: Character Reference --------------------
-  $('input-char-file').addEventListener('change', (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        compositor.setCharacterImage(0, img, file);
-        refreshCharThumb();
-        updateCutoutBadge();
-        showToast(`Loaded character: ${file.name}. Tap "Smart AI Cutout" for messy backgrounds.`);
-      };
-      img.src = reader.result;
+  // -------------------- Step 2: Character Reference (1–3 images) --------------------
+  function syncPreviewToFirstRef() {
+    if (state.characterRefs.length === 0) {
+      compositor.setCharacterImage(0, demoCharImg, null);
+      refreshCharThumb();
+      updateCutoutBadge();
+      return;
+    }
+    const primary = state.characterRefs[0];
+    const img = new Image();
+    img.onload = () => {
+      compositor.setCharacterImage(0, img, primary.file);
+      refreshCharThumb();
+      updateCutoutBadge();
     };
-    reader.readAsDataURL(file);
+    img.src = primary.url;
+  }
+
+  function renderCharRefStrip() {
+    const strip = $('char-ref-strip');
+    if (!strip) return;
+    strip.innerHTML = '';
+
+    state.characterRefs.forEach((ref, idx) => {
+      const chip = document.createElement('div');
+      chip.className = 'ref-chip';
+      chip.title = `Ref ${idx + 1}: ${ref.name}`;
+
+      const img = document.createElement('img');
+      img.src = ref.url;
+      img.alt = `Character reference ${idx + 1}`;
+      chip.appendChild(img);
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'ref-remove';
+      rm.textContent = '×';
+      rm.setAttribute('aria-label', `Remove reference ${idx + 1}`);
+      rm.addEventListener('click', () => {
+        const [removed] = state.characterRefs.splice(idx, 1);
+        if (removed && removed.url) URL.revokeObjectURL(removed.url);
+        renderCharRefStrip();
+        if (idx === 0) syncPreviewToFirstRef();
+        showToast(`Removed character ref ${idx + 1}`);
+      });
+      chip.appendChild(rm);
+      strip.appendChild(chip);
+    });
+
+    if (state.characterRefs.length < MAX_CHAR_REFS) {
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'ref-add';
+      addBtn.id = 'btn-char-add';
+      addBtn.textContent = '+';
+      addBtn.title = `Add character reference (${state.characterRefs.length}/${MAX_CHAR_REFS})`;
+      addBtn.setAttribute('aria-label', 'Add another character reference image');
+      addBtn.addEventListener('click', () => $('input-char-add').click());
+      strip.appendChild(addBtn);
+    }
+
+    const hint = document.createElement('span');
+    hint.className = 'ref-hint';
+    if (state.characterRefs.length === 0) {
+      hint.textContent = 'Add 1–3 angles of the same character for Full AI (Colab).';
+    } else {
+      hint.textContent = `${state.characterRefs.length}/${MAX_CHAR_REFS} refs ready`;
+    }
+    strip.appendChild(hint);
+  }
+
+  function addCharacterFiles(fileList, replaceAll) {
+    const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+    if (files.length === 0) return;
+
+    const prevCount = replaceAll ? 0 : state.characterRefs.length;
+    if (replaceAll) {
+      state.characterRefs.forEach((r) => { if (r.url) URL.revokeObjectURL(r.url); });
+      state.characterRefs = [];
+    }
+
+    const remaining = MAX_CHAR_REFS - state.characterRefs.length;
+    if (remaining <= 0) {
+      showToast(`Maximum ${MAX_CHAR_REFS} character reference images reached.`);
+      return;
+    }
+
+    const toAdd = files.slice(0, remaining);
+    const skipped = files.length - toAdd.length;
+    for (const file of toAdd) {
+      state.characterRefs.push({
+        file,
+        url: URL.createObjectURL(file),
+        name: file.name,
+      });
+    }
+
+    renderCharRefStrip();
+    if (replaceAll || prevCount === 0) {
+      syncPreviewToFirstRef();
+    }
+    if (skipped > 0) {
+      showToast(`Added ${toAdd.length} reference image(s). Kept first ${MAX_CHAR_REFS} max.`, 3500);
+    } else {
+      showToast(`Loaded ${state.characterRefs.length}/${MAX_CHAR_REFS} character reference(s).`);
+    }
+  }
+
+  $('input-char-file').addEventListener('change', (e) => {
+    addCharacterFiles(e.target.files, true);
+    e.target.value = '';
+  });
+
+  $('input-char-add').addEventListener('change', (e) => {
+    addCharacterFiles(e.target.files, false);
     e.target.value = '';
   });
 
@@ -396,45 +500,65 @@
   });
 
   // -------------------- Step 4: Generation --------------------
+  const COLAB_OFFLINE_MSG =
+    'Colab session appears offline or expired. Restart the notebook and paste the new trycloudflare URL.';
+
+  function isDeadSessionStatus(httpStatus) {
+    return httpStatus === 502 || httpStatus === 503 || httpStatus === 504 || httpStatus === 530;
+  }
+
+  function updateResWarning() {
+    const warn = $('res-warning');
+    if (warn) warn.hidden = $('wan-resolution').value !== '720p';
+  }
+
   document.querySelectorAll('[data-engine]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.engine = btn.dataset.engine;
       document.querySelectorAll('[data-engine]').forEach((b) => b.classList.toggle('active', b === btn));
-      $('colab-box').hidden = state.engine !== 'mimic';
+      $('colab-box').hidden = state.engine !== 'wan';
       $('local-dur-row').hidden = state.engine !== 'local';
-      $('status-text').textContent = state.engine === 'mimic' ? 'Full AI · Colab T4' : 'Ready · Free Mode';
+      $('status-text').textContent = state.engine === 'wan' ? 'Full AI · Wan VACE' : 'Ready · Free Mode';
       $('gen-hint').textContent =
-        state.engine === 'mimic'
-          ? 'Runs rembg + AI background + Tencent MimicMotion on Colab'
+        state.engine === 'wan'
+          ? 'Runs Wan 2.1 VACE 1.3B on your free Google Colab T4 (max 5s · 16 fps · 9:16)'
           : 'Renders real playable WebM right in your browser ($0)';
+      if (state.engine === 'wan') updateResWarning();
     });
   });
 
-  $('mimic-url-input').addEventListener('change', (e) => {
-    try { localStorage.setItem('kinetic.mimicUrl', e.target.value.trim()); } catch {}
+  $('wan-resolution').addEventListener('change', updateResWarning);
+
+  $('wan-url-input').addEventListener('change', (e) => {
+    try { localStorage.setItem(WAN_URL_KEY, e.target.value.trim()); } catch {}
   });
 
-  $('btn-mimic-test').addEventListener('click', async () => {
-    const base = $('mimic-url-input').value.trim().replace(/\/+$/, '');
-    const st = $('mimic-status');
+  $('btn-wan-test').addEventListener('click', async () => {
+    const base = $('wan-url-input').value.trim().replace(/\/+$/, '');
+    const st = $('wan-status');
     if (!base) {
       st.textContent = 'Paste your https://*.trycloudflare.com URL first';
-      st.className = 'mimic-status err';
+      st.className = 'wan-status err';
       return;
     }
-    try { localStorage.setItem('kinetic.mimicUrl', base); } catch {}
-    st.textContent = 'Checking GPU server…';
-    st.className = 'mimic-status';
+    try { localStorage.setItem(WAN_URL_KEY, base); } catch {}
+    st.textContent = 'Checking Colab GPU server…';
+    st.className = 'wan-status';
     try {
       const res = await fetch(`${base}/health`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        if (isDeadSessionStatus(res.status)) throw new Error(COLAB_OFFLINE_MSG);
+        throw new Error(`HTTP ${res.status}`);
+      }
       const info = await res.json();
-      st.textContent = `ONLINE: ${info.gpu_name || 'GPU'} ${info.vram_gb ? info.vram_gb + 'GB' : ''}`;
-      st.className = 'mimic-status ok';
-      showToast('Connected to Colab GPU server!');
+      const gpuLabel = info.gpu_name ? `${info.gpu_name}${info.vram_gb ? ` (${info.vram_gb} GB)` : ''}` : 'No CUDA GPU detected';
+      st.textContent = `ONLINE: ${gpuLabel} · ${info.model || 'Wan 2.1 VACE 1.3B'}`;
+      st.className = info.cuda === false ? 'wan-status warn' : 'wan-status ok';
+      showToast('Connected to Colab Wan 2.1 VACE server!');
     } catch (err) {
-      st.textContent = `Offline (${err.message.slice(0, 34)})`;
-      st.className = 'mimic-status err';
+      const msg = err.name === 'TypeError' ? COLAB_OFFLINE_MSG : err.message;
+      st.textContent = msg;
+      st.className = 'wan-status err';
     }
   });
 
@@ -442,18 +566,22 @@
     return new Promise((res) => canvas.toBlob(res, type, q));
   }
 
+  function sleep(ms) {
+    return new Promise((res) => setTimeout(res, ms));
+  }
+
   function recordMotionVideo(durationSec = 3) {
     return new Promise((resolve, reject) => {
       const recCanvas = document.createElement('canvas');
-      recCanvas.width = 576;
-      recCanvas.height = 1024;
+      recCanvas.width = 480;
+      recCanvas.height = 832;
       const rCtx = recCanvas.getContext('2d');
       const timer = setInterval(() => {
         if (motionVideo.readyState >= 2) {
           rCtx.drawImage(motionVideo, 0, 0, recCanvas.width, recCanvas.height);
         }
-      }, 66);
-      const stream = recCanvas.captureStream(15);
+      }, 62);
+      const stream = recCanvas.captureStream(16);
       const mime = ['video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
       const chunks = [];
       const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
@@ -469,91 +597,206 @@
     });
   }
 
-  async function generateFullAIMimicMotion() {
-    const base = $('mimic-url-input').value.trim().replace(/\/+$/, '');
+  async function buildCharacterFiles() {
+    if (state.characterRefs.length > 0) {
+      return state.characterRefs.slice(0, MAX_CHAR_REFS).map((r) => ({ blob: r.file, name: r.name }));
+    }
+    const demoBlob = await canvasToBlob(slot0.rawCanvas, 'image/jpeg', 0.92);
+    return [{ blob: demoBlob, name: 'character.jpg' }];
+  }
+
+  async function resolveBackgroundImage() {
+    if (compositor.bgMode === 'upload' && state.bgRawFile && !compositor.bgIsVideo) {
+      return { blob: state.bgRawFile, name: state.bgRawFile.name };
+    }
+    if (compositor.bgMode === 'preset') {
+      const preset = window.BG_PRESETS[compositor.bgPreset];
+      if (preset && preset.src) {
+        try {
+          const resp = await fetch(preset.src);
+          if (resp.ok) return { blob: await resp.blob(), name: `${compositor.bgPreset}.jpg` };
+        } catch {}
+      }
+    }
+    return null;
+  }
+
+  function composeClientExtraPrompt() {
+    const parts = [];
+    const custom = ($('wan-prompt-input').value || '').trim();
+    if (compositor.bgMode === 'prompt') {
+      const bgText = ($('bg-prompt-input').value || '').trim();
+      if (bgText) parts.push(`Background: ${bgText}.`);
+    }
+    if (custom) parts.push(custom);
+    return parts.join(' ').trim();
+  }
+
+  async function generateWithWan() {
+    const base = $('wan-url-input').value.trim().replace(/\/+$/, '');
+    const st = $('wan-status');
     if (!base) {
       showToast('Paste your Colab URL first — or tap "Open Free Colab T4 Notebook"', 4000);
+      st.textContent = 'Paste your https://*.trycloudflare.com URL first.';
+      st.className = 'wan-status err';
       return;
     }
     if (state.motionMode === 'idle') {
       showToast('Upload a Base Video or enable Webcam in Step 1 first!', 4000);
       return;
     }
+    if (state.wanPolling) return;
 
     const genBtn = $('btn-generate');
     const topBtn = $('btn-render-top');
-    const st = $('mimic-status');
+    const duration = Number($('wan-duration').value) || 3;
+    const resolution = $('wan-resolution').value || '480p';
+    const seedRaw = $('wan-seed').value.trim();
+    const seed = seedRaw !== '' ? parseInt(seedRaw, 10) : -1;
+
     genBtn.disabled = true;
     topBtn.disabled = true;
+    state.wanPolling = true;
     $('gen-progress').hidden = false;
-    $('gen-progress-fill').style.width = '20%';
+    $('gen-progress-fill').style.width = '5%';
     $('status-dot').classList.add('busy');
 
     try {
-      $('btn-generate-label').textContent = 'Preparing reference & motion…';
-      const refBlob = slot0.rawFile || (await canvasToBlob(slot0.rawCanvas, 'image/jpeg', 0.92));
+      $('btn-generate-label').textContent = 'Preparing upload…';
+      st.textContent = 'Preparing base video & character references…';
+      st.className = 'wan-status';
 
+      const charFiles = await buildCharacterFiles();
       let vidBlob = state.motionVideoFile;
       let vidName = vidBlob ? vidBlob.name : 'motion.webm';
       if (state.motionMode === 'webcam' || !vidBlob) {
-        st.textContent = 'Recording 3s webcam motion…';
-        vidBlob = await recordMotionVideo(3);
+        st.textContent = `Recording ${duration}s webcam motion…`;
+        vidBlob = await recordMotionVideo(duration);
         vidName = 'motion.webm';
       }
 
       const form = new FormData();
-      form.append('ref_image', refBlob, slot0.rawFile ? slot0.rawFile.name : 'character.jpg');
-      form.append('ref_video', vidBlob, vidName);
-      form.append('bg_mode', compositor.bgMode);
-      form.append('bg_prompt', compositor.bgPrompt || '');
-      if (compositor.bgMode === 'upload' && state.bgRawFile && !compositor.bgIsVideo) {
-        form.append('bg_image', state.bgRawFile, state.bgRawFile.name);
-      } else if (compositor.bgMode === 'preset') {
-        const compBlob = await compositor.exportCompositeRefBlob(576, 1024, motionVideo);
-        form.append('composite_ref', compBlob, 'composite_ref.jpg');
+      form.append('base_video', vidBlob, vidName);
+      charFiles.forEach((c) => form.append('character_images', c.blob, c.name));
+
+      const bgFile = await resolveBackgroundImage();
+      if (bgFile) form.append('background_image', bgFile.blob, bgFile.name);
+
+      form.append('prompt', composeClientExtraPrompt());
+      form.append('duration', String(duration));
+      form.append('resolution', resolution);
+      form.append('seed', String(Number.isFinite(seed) ? seed : -1));
+
+      $('gen-progress-fill').style.width = '10%';
+      $('btn-generate-label').textContent = 'Uploading to Colab…';
+      st.textContent = `Sending ${charFiles.length} character ref(s) to Wan 2.1 VACE 1.3B…`;
+
+      let startRes;
+      try {
+        startRes = await fetch(`${base}/generate`, { method: 'POST', body: form });
+      } catch (netErr) {
+        throw new Error(COLAB_OFFLINE_MSG);
       }
-      form.append('num_frames', $('mimic-frames').value || '16');
-      form.append('num_inference_steps', $('mimic-steps').value || '20');
-      form.append('seed', $('mimic-seed').value || '42');
-      form.append('resolution', '576');
-      form.append('fps', '15');
-
-      $('gen-progress-fill').style.width = '45%';
-      $('btn-generate-label').textContent = 'Generating AI Video on GPU…';
-      st.textContent = 'Running rembg + AI background + MimicMotion (1–4 min)…';
-      st.className = 'mimic-status';
-
-      const res = await fetch(`${base}/api/mimicmotion`, { method: 'POST', body: form });
-      if (!res.ok) {
-        const err = await res.text().catch(() => '');
-        throw new Error(err.slice(0, 120) || `HTTP ${res.status}`);
+      if (!startRes.ok) {
+        if (isDeadSessionStatus(startRes.status)) throw new Error(COLAB_OFFLINE_MSG);
+        const errBody = await startRes.json().catch(() => null);
+        const detail = (errBody && errBody.detail) || (await startRes.text().catch(() => ''));
+        throw new Error(String(detail || `HTTP ${startRes.status}`).slice(0, 180));
       }
 
-      $('gen-progress-fill').style.width = '95%';
-      const mp4 = await res.blob();
-      const frames = Number($('mimic-frames').value) || 16;
+      const job = await startRes.json();
+      const jobId = job.job_id;
+      if (!jobId) throw new Error('Server did not return a job_id.');
+
+      if (job.trimmed && job.note) {
+        showToast(job.note, 5500);
+        st.textContent = job.note;
+        st.className = 'wan-status warn';
+      }
+
+      // Poll GET /status/{job_id} until complete or error
+      let statusData = job;
+      let consecutiveNetErrors = 0;
+      while (true) {
+        await sleep(2500);
+        let pollRes;
+        try {
+          pollRes = await fetch(`${base}/status/${encodeURIComponent(jobId)}`);
+          consecutiveNetErrors = 0;
+        } catch (err) {
+          consecutiveNetErrors++;
+          if (consecutiveNetErrors >= 3) throw new Error(COLAB_OFFLINE_MSG);
+          st.textContent = `Reconnecting to Colab (${consecutiveNetErrors}/3)…`;
+          st.className = 'wan-status warn';
+          continue;
+        }
+
+        if (!pollRes.ok) {
+          if (isDeadSessionStatus(pollRes.status) || pollRes.status === 404) {
+            throw new Error(COLAB_OFFLINE_MSG);
+          }
+          throw new Error(`Status check failed (HTTP ${pollRes.status}).`);
+        }
+
+        statusData = await pollRes.json();
+        const pct = Math.max(5, Math.min(99, Number(statusData.progress) || 0));
+        $('gen-progress-fill').style.width = `${pct}%`;
+
+        const stageText = statusData.stage || statusData.status || 'Running';
+        const stepInfo = statusData.total_steps && statusData.step > 0 ? ` · ${statusData.step}/${statusData.total_steps}` : '';
+        $('btn-generate-label').textContent = `Generating ${pct}%${stepInfo}`;
+
+        const extraNote = statusData.warning || (statusData.trimmed ? statusData.note : '');
+        st.textContent = extraNote ? `${stageText} (${pct}%) — ${extraNote}` : `${stageText} (${pct}%)`;
+        st.className = statusData.warning || statusData.trimmed ? 'wan-status warn' : 'wan-status';
+
+        if (statusData.status === 'done') break;
+        if (statusData.status === 'error') {
+          throw new Error(statusData.error || 'Generation failed on Colab GPU.');
+        }
+      }
+
+      $('btn-generate-label').textContent = 'Downloading MP4…';
+      const resultRes = await fetch(`${base}/result/${encodeURIComponent(jobId)}`);
+      if (!resultRes.ok) {
+        if (isDeadSessionStatus(resultRes.status) || resultRes.status === 404) {
+          throw new Error(COLAB_OFFLINE_MSG);
+        }
+        throw new Error(`Could not download MP4 (HTTP ${resultRes.status}).`);
+      }
+
+      const mp4 = await resultRes.blob();
+      const fps = Number(statusData.fps) || 16;
+      const frames = Number(statusData.num_frames) || (duration === 5 ? 81 : 49);
+      const outW = statusData.width || (resolution === '720p' ? 720 : 480);
+      const outH = statusData.height || (resolution === '720p' ? 1280 : 832);
       const take = {
         id: `take-${Date.now()}`,
         index: state.takes.length + 1,
         url: URL.createObjectURL(mp4),
         thumb: compositor.outCanvas.toDataURL('image/jpeg', 0.72),
-        duration: Math.round((frames / 15) * 10) / 10,
-        resolution: '576×1024',
+        duration: Math.round((frames / fps) * 10) / 10,
+        resolution: `${outW}×${outH}`,
         sizeKB: Math.round(mp4.size / 1024),
         ext: 'mp4',
-        prompt: `MimicMotion · ${$('vp-bg-label').textContent}`,
+        prompt: `Wan 2.1 VACE 1.3B · seed ${statusData.seed ?? seed}`,
         createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
       state.takes.unshift(take);
       renderTakes();
-      st.textContent = `Done! ${take.sizeKB} KB MP4 ready`;
-      st.className = 'mimic-status ok';
+
+      const doneMsg = statusData.warning
+        ? `Done (${take.sizeKB} KB MP4) — ${statusData.warning}`
+        : `Done! ${take.sizeKB} KB MP4 ready (${outW}×${outH})`;
+      st.textContent = doneMsg;
+      st.className = statusData.warning ? 'wan-status warn' : 'wan-status ok';
       showToast(`AI Video Take #${take.index} ready!`, 4000);
     } catch (err) {
-      st.textContent = `Error: ${err.message.slice(0, 56)}`;
-      st.className = 'mimic-status err';
-      showToast(`Generation failed: ${err.message.slice(0, 72)}`, 4500);
+      st.textContent = err.message;
+      st.className = 'wan-status err';
+      showToast(err.message.slice(0, 96), 5000);
     } finally {
+      state.wanPolling = false;
       genBtn.disabled = false;
       topBtn.disabled = false;
       $('btn-generate-label').textContent = 'Generate Video';
@@ -564,8 +807,8 @@
   }
 
   async function generateVideo() {
-    if (state.engine === 'mimic') {
-      await generateFullAIMimicMotion();
+    if (state.engine === 'wan') {
+      await generateWithWan();
       return;
     }
 
